@@ -211,6 +211,13 @@ struct dsi_panel_ops {
 	int (*trigger_esd_attack)(struct dsi_panel *panel);
 };
 
+enum dsi_panel_display_mode {
+	DISPLAY_MODE_DEFAULT,
+	DISPLAY_MODE_SRGB,
+	DISPLAY_MODE_DCI_P3,
+	DISPLAY_MODE_WIDE_COLOR,
+};
+
 struct dsi_panel {
 	const char *name;
 	const char *type;
@@ -244,6 +251,7 @@ struct dsi_panel {
 
 	/* OnePlus high-brightness/FOD panel state, 4.19 contract */
 	int hbm_mode;
+	enum dsi_panel_display_mode display_mode;
 	int aod_mode;
 	int aod_status;
 	int hbm_backlight;
@@ -357,6 +365,13 @@ int dsi_panel_prepare(struct dsi_panel *panel);
 int dsi_panel_enable(struct dsi_panel *panel);
 
 int dsi_panel_post_enable(struct dsi_panel *panel);
+
+int dsi_panel_init_display_modes(struct dsi_panel *panel);
+
+/* Caller holds panel_lock. */
+int dsi_panel_apply_display_mode_locked(struct dsi_panel *panel);
+
+int dsi_panel_apply_display_mode(struct dsi_panel *panel);
 
 int dsi_panel_pre_disable(struct dsi_panel *panel);
 

@@ -57,6 +57,10 @@ static struct dsi_display_boot_param boot_displays[MAX_DSI_ACTIVE_DISPLAY] = {
 static struct dsi_display *primary_display;
 
 static void dsi_display_panel_id_notification(struct dsi_display *display);
+static int dsi_display_set_hbm_mode_internal(struct dsi_display *display,
+		int level, bool fingerprint);
+static void dsi_display_unbind(struct device *dev, struct device *master,
+		void *data);
 
 static const struct of_device_id dsi_display_dt_match[] = {
 	{.compatible = "qcom,dsi-display"},
@@ -248,6 +252,12 @@ int dsi_display_set_backlight(struct drm_connector *connector,
 	if (!dsi_panel_initialized(panel)) {
 		rc = -EINVAL;
 		goto error;
+	}
+
+	if (bl_lvl && !panel->bl_config.bl_level) {
+		rc = dsi_panel_apply_display_mode_locked(panel);
+		if (rc)
+			goto error;
 	}
 
 	panel->bl_config.bl_level = bl_lvl;
@@ -5636,6 +5646,144 @@ static int dsi_display_pre_acquire(void *data)
 	return 0;
 }
 
+static ssize_t sysfs_hbm_read(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+	int mode;
+
+	if (!display || !display->panel)
+		return -ENODEV;
+
+	mutex_lock(&display->display_lock);
+	mode = display->panel->hbm_mode;
+	mutex_unlock(&display->display_lock);
+	return scnprintf(buf, PAGE_SIZE, "%d\n", mode);
+}
+
+static ssize_t sysfs_hbm_write(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+	int rc, mode;
+
+	rc = kstrtoint(buf, 10, &mode);
+	if (rc)
+		return rc;
+
+	rc = dsi_display_set_hbm_mode_internal(display, mode, false);
+	return rc ? rc : count;
+}
+
+static ssize_t sysfs_display_mode_read(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+	enum dsi_panel_display_mode mode;
+
+	if (!display || !display->panel)
+		return -ENODEV;
+
+	mutex_lock(&display->display_lock);
+	mode = display->panel->display_mode;
+	mutex_unlock(&display->display_lock);
+	return scnprintf(buf, PAGE_SIZE, "%s\n",
+		mode == DISPLAY_MODE_SRGB ? "srgb" :
+		mode == DISPLAY_MODE_DCI_P3 ? "dci-p3" :
+		mode == DISPLAY_MODE_WIDE_COLOR ? "widecolor" : "default");
+}
+
+static ssize_t sysfs_display_mode_write(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct dsi_display *display = dev_get_drvdata(dev);
+	enum dsi_panel_display_mode mode;
+	int rc = 0, clk_rc;
+
+	if (!display || !display->panel)
+		return -ENODEV;
+
+	if (sysfs_streq(buf, "srgb"))
+		mode = DISPLAY_MODE_SRGB;
+	else if (sysfs_streq(buf, "dci-p3"))
+		mode = DISPLAY_MODE_DCI_P3;
+	else if (sysfs_streq(buf, "widecolor"))
+		mode = DISPLAY_MODE_WIDE_COLOR;
+	else if (sysfs_streq(buf, "default"))
+		mode = DISPLAY_MODE_DEFAULT;
+	else
+		return -EINVAL;
+
+	mutex_lock(&display->display_lock);
+	display->panel->display_mode = mode;
+	if (!dsi_panel_initialized(display->panel))
+		goto unlock;
+
+	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_ON);
+	if (rc)
+		goto unlock;
+
+	rc = dsi_panel_apply_display_mode(display->panel);
+	clk_rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_OFF);
+	if (clk_rc)
+		DSI_ERR("[%s] failed to disable DSI core clocks, rc=%d\n",
+				display->name, clk_rc);
+	if (!rc)
+		rc = clk_rc;
+unlock:
+	mutex_unlock(&display->display_lock);
+	return rc ? rc : count;
+}
+
+static DEVICE_ATTR(hbm, 0644, sysfs_hbm_read, sysfs_hbm_write);
+static DEVICE_ATTR(display_mode, 0644,
+		sysfs_display_mode_read, sysfs_display_mode_write);
+
+static struct attribute *display_attrs[] = {
+	&dev_attr_hbm.attr,
+	&dev_attr_display_mode.attr,
+	NULL,
+};
+
+static const struct attribute_group display_attrs_group = {
+	.attrs = display_attrs,
+};
+
+static int dsi_display_sysfs_init(struct dsi_display *display,
+		struct device *master)
+{
+	struct device *dev = &display->pdev->dev;
+	int rc;
+
+	rc = sysfs_create_group(&dev->kobj, &display_attrs_group);
+	if (rc)
+		return rc;
+
+	if (!strcmp(display->display_type, "primary")) {
+		rc = sysfs_create_link(&master->kobj, &dev->kobj, "main_display");
+		if (rc) {
+			sysfs_remove_group(&dev->kobj, &display_attrs_group);
+			return rc;
+		}
+	}
+	display->sysfs_initialized = true;
+	return 0;
+}
+
+static void dsi_display_sysfs_deinit(struct dsi_display *display,
+		struct device *master)
+{
+	if (!display->sysfs_initialized)
+		return;
+
+	if (!strcmp(display->display_type, "primary"))
+		sysfs_remove_link(&master->kobj, "main_display");
+	sysfs_remove_group(&display->pdev->dev.kobj, &display_attrs_group);
+	display->sysfs_initialized = false;
+}
+
 /**
  * dsi_display_bind - bind dsi device with controlling device
  * @dev:        Pointer to base of platform device
@@ -5846,7 +5994,14 @@ static int dsi_display_bind(struct device *dev,
 
 	msm_register_vm_event(master, dev, &vm_event_ops, (void *)display);
 
-	goto error;
+	mutex_unlock(&display->display_lock);
+	rc = dsi_display_sysfs_init(display, master);
+	if (rc) {
+		DSI_ERR("[%s] failed to create display sysfs attributes, rc=%d\n",
+				display->name, rc);
+		dsi_display_unbind(dev, master, data);
+	}
+	return rc;
 
 error_host_deinit:
 	(void)dsi_display_mipi_host_deinit(display);
@@ -5893,6 +6048,8 @@ static void dsi_display_unbind(struct device *dev,
 		return;
 	}
 
+	/* Drain sysfs callbacks before taking the lock they acquire. */
+	dsi_display_sysfs_deinit(display, master);
 	mutex_lock(&display->display_lock);
 
 	rc = dsi_display_mipi_host_deinit(display);
@@ -8726,7 +8883,7 @@ static void dsi_display_panel_id_notification(struct dsi_display *display)
 
 int dsi_display_enable(struct dsi_display *display)
 {
-	int rc = 0;
+	int rc = 0, cleanup_rc;
 	struct dsi_display_mode *mode;
 
 	if (!display || !display->panel) {
@@ -8748,14 +8905,21 @@ int dsi_display_enable(struct dsi_display *display)
 
 		dsi_display_config_ctrl_for_cont_splash(display);
 
-		rc = dsi_display_splash_res_cleanup(display);
-		if (rc) {
-			DSI_ERR("Continuous splash res cleanup failed, rc=%d\n",
-				rc);
-			return -EINVAL;
-		}
-
+		mutex_lock(&display->display_lock);
 		display->panel->panel_initialized = true;
+		/* Send mode commands while the inherited splash clock vote is held. */
+		if (display->is_cont_splash_enabled && !display->trusted_vm_env)
+			rc = dsi_panel_init_display_modes(display->panel);
+		mutex_unlock(&display->display_lock);
+
+		cleanup_rc = dsi_display_splash_res_cleanup(display);
+		if (cleanup_rc) {
+			DSI_ERR("Continuous splash res cleanup failed, rc=%d\n",
+				cleanup_rc);
+		}
+		if (rc || cleanup_rc)
+			return rc ? rc : cleanup_rc;
+
 		DSI_DEBUG("cont splash enabled, display enable not required\n");
 		dsi_display_panel_id_notification(display);
 
@@ -8824,6 +8988,12 @@ int dsi_display_enable(struct dsi_display *display)
 		rc = -EINVAL;
 		goto error_disable_panel;
 	}
+
+	rc = dsi_display_set_backlight(display->drm_conn, display,
+			display->panel->bl_config.bl_level);
+	if (rc)
+		DSI_ERR("[%s] failed to restore previous brightness, rc=%d\n",
+				display->name, rc);
 
 	goto error;
 
@@ -9200,24 +9370,26 @@ static struct dsi_display *dsi_display_from_connector(struct drm_connector *conn
 	return c_bridge->display;
 }
 
-int dsi_display_set_hbm_mode(struct drm_connector *connector, int level)
+static int dsi_display_set_hbm_mode_internal(struct dsi_display *display,
+		int level, bool fingerprint)
 {
-	struct dsi_display *display = dsi_display_from_connector(connector);
 	struct dsi_panel *panel;
-	int rc = 0;
+	int rc = 0, clk_rc;
 
 	if (!display || !display->panel)
 		return -EINVAL;
 
 	/* OnePlus userspace treats 7 the same as 0 */
-	if (level == 7)
+	if (!fingerprint && level == 7)
 		level = 0;
 
 	panel = display->panel;
 
 	mutex_lock(&display->display_lock);
 
-	panel->hbm_mode = level;
+	panel->hbm_mode = fingerprint ? (level > 0 ? 5 : 0) : level;
+	if (fingerprint)
+		panel->op_force_screenfp = level;
 	if (!dsi_panel_initialized(panel))
 		goto error;
 
@@ -9233,19 +9405,28 @@ int dsi_display_set_hbm_mode(struct drm_connector *connector, int level)
 	if (rc)
 		DSI_ERR("unable to set hbm mode, rc=%d\n", rc);
 
-	if (level == 0)
-		dsi_panel_update_backlight(panel, panel->hbm_backlight);
-
-	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
-			DSI_CORE_CLK, DSI_CLK_OFF);
-	if (rc) {
-		DSI_ERR("[%s] failed to disable DSI core clocks, rc=%d\n",
-				display->name, rc);
-		goto error;
+	if (!rc && panel->hbm_mode == 0) {
+		mutex_lock(&panel->panel_lock);
+		rc = dsi_panel_update_backlight(panel, panel->hbm_backlight);
+		mutex_unlock(&panel->panel_lock);
 	}
+
+	clk_rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_OFF);
+	if (clk_rc)
+		DSI_ERR("[%s] failed to disable DSI core clocks, rc=%d\n",
+				display->name, clk_rc);
+	if (!rc)
+		rc = clk_rc;
 error:
 	mutex_unlock(&display->display_lock);
 	return rc;
+}
+
+int dsi_display_set_hbm_mode(struct drm_connector *connector, int level)
+{
+	return dsi_display_set_hbm_mode_internal(
+			dsi_display_from_connector(connector), level, false);
 }
 
 int dsi_display_get_hbm_mode(struct drm_connector *connector)
@@ -9260,48 +9441,8 @@ int dsi_display_get_hbm_mode(struct drm_connector *connector)
 
 int dsi_display_set_fp_hbm_mode(struct drm_connector *connector, int level)
 {
-	struct dsi_display *display = dsi_display_from_connector(connector);
-	struct dsi_panel *panel;
-	int rc = 0;
-
-	if (!display || !display->panel)
-		return -EINVAL;
-
-	panel = display->panel;
-
-	mutex_lock(&display->display_lock);
-
-	panel->hbm_mode = level > 0 ? 5 : 0;
-	panel->op_force_screenfp = level;
-
-	if (!dsi_panel_initialized(panel))
-		goto error;
-
-	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
-			DSI_CORE_CLK, DSI_CLK_ON);
-	if (rc) {
-		DSI_ERR("[%s] failed to enable DSI core clocks, rc=%d\n",
-				display->name, rc);
-		goto error;
-	}
-
-	rc = dsi_panel_apply_hbm_mode(panel);
-	if (rc)
-		DSI_ERR("unable to set hbm mode, rc=%d\n", rc);
-
-	if (level == 0)
-		dsi_panel_update_backlight(panel, panel->hbm_backlight);
-
-	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
-			DSI_CORE_CLK, DSI_CLK_OFF);
-	if (rc) {
-		DSI_ERR("[%s] failed to disable DSI core clocks, rc=%d\n",
-				display->name, rc);
-		goto error;
-	}
-error:
-	mutex_unlock(&display->display_lock);
-	return rc;
+	return dsi_display_set_hbm_mode_internal(
+			dsi_display_from_connector(connector), level, true);
 }
 
 int dsi_display_get_fp_hbm_mode(struct drm_connector *connector)
@@ -9318,12 +9459,13 @@ int dsi_display_set_aod_mode(struct drm_connector *connector, int level)
 {
 	struct dsi_display *display = dsi_display_from_connector(connector);
 	struct dsi_panel *panel;
-	int rc = 0;
+	int rc = 0, clk_rc;
 
 	if (!display || !display->panel)
 		return -EINVAL;
 
 	panel = display->panel;
+	mutex_lock(&display->display_lock);
 	panel->aod_mode = level;
 	if (strcmp(panel->name, "samsung s6e3fc2x01 cmd mode dsi panel") != 0) {
 		/*
@@ -9331,10 +9473,9 @@ int dsi_display_set_aod_mode(struct drm_connector *connector, int level)
 		 * panels keep the legacy 4.19 behaviour of ignoring the node.
 		 */
 		panel->aod_mode = 0;
-		return 0;
+		goto error;
 	}
 
-	mutex_lock(&display->display_lock);
 	if (!dsi_panel_initialized(panel))
 		goto error;
 
@@ -9350,13 +9491,13 @@ int dsi_display_set_aod_mode(struct drm_connector *connector, int level)
 	if (rc)
 		DSI_ERR("unable to set aod mode, rc=%d\n", rc);
 
-	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+	clk_rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
 			DSI_CORE_CLK, DSI_CLK_OFF);
-	if (rc) {
+	if (clk_rc)
 		DSI_ERR("[%s] failed to disable DSI core clocks, rc=%d\n",
-				display->name, rc);
-		goto error;
-	}
+				display->name, clk_rc);
+	if (!rc)
+		rc = clk_rc;
 error:
 	mutex_unlock(&display->display_lock);
 	return rc;

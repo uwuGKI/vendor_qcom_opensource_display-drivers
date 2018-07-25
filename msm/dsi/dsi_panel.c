@@ -494,13 +494,54 @@ int dsi_panel_apply_hbm_mode(struct dsi_panel *panel)
 	if (!panel)
 		return -EINVAL;
 
+	mutex_lock(&panel->panel_lock);
 	if (panel->hbm_mode >= 0 && panel->hbm_mode < ARRAY_SIZE(type_map))
 		type = type_map[panel->hbm_mode];
 	else
 		type = DSI_CMD_SET_HBM_OFF;
 
-	mutex_lock(&panel->panel_lock);
 	rc = dsi_panel_tx_cmd_set(panel, type);
+	mutex_unlock(&panel->panel_lock);
+
+	return rc;
+}
+
+int dsi_panel_apply_display_mode_locked(struct dsi_panel *panel)
+{
+	enum dsi_cmd_set_type type;
+	int rc;
+
+	if (!panel)
+		return -EINVAL;
+
+	switch (panel->display_mode) {
+	case DISPLAY_MODE_SRGB:
+		type = DSI_CMD_SET_MODE_SRGB;
+		break;
+	case DISPLAY_MODE_DCI_P3:
+		type = DSI_CMD_SET_MODE_DCI_P3;
+		break;
+	case DISPLAY_MODE_WIDE_COLOR:
+		type = DSI_CMD_SET_MODE_WIDE_COLOR;
+		break;
+	default:
+		type = DSI_CMD_SET_MODE_DEFAULT;
+		break;
+	}
+	rc = dsi_panel_tx_cmd_set(panel, type);
+
+	return rc;
+}
+
+int dsi_panel_apply_display_mode(struct dsi_panel *panel)
+{
+	int rc;
+
+	if (!panel)
+		return -EINVAL;
+
+	mutex_lock(&panel->panel_lock);
+	rc = dsi_panel_apply_display_mode_locked(panel);
 	mutex_unlock(&panel->panel_lock);
 
 	return rc;
@@ -525,39 +566,70 @@ int dsi_panel_set_aod_mode(struct dsi_panel *panel, int level)
 		return -EINVAL;
 	}
 
+	mutex_lock(&panel->panel_lock);
+	panel->aod_mode = level;
 	if (level == 1) {
 		if (panel->aod_status == 0) {
 			DSI_DEBUG("send AOD ON command mode 1\n");
 			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_AOD_ON_1);
-			panel->aod_status = 1;
+			if (!rc)
+				panel->aod_status = 1;
 		}
 	} else if (level == 2) {
 		if (panel->aod_status == 0) {
-			panel->aod_status = 1;
 			DSI_DEBUG("send AOD ON command mode 2\n");
 			rc = dsi_panel_tx_cmd_set(panel, DSI_CMD_SET_AOD_ON_2);
-			aod_real_flag = false;
-			aod_complete = true;
+			if (!rc) {
+				panel->aod_status = 1;
+				aod_real_flag = false;
+				aod_complete = true;
+			}
 		}
 	} else {
 		if (panel->aod_status) {
-			panel->aod_status = 0;
 			if (aod_real_flag) {
 				rc = dsi_panel_tx_cmd_set(panel,
 						DSI_CMD_SET_AOD_OFF);
 			} else {
 				rc = dsi_panel_tx_cmd_set(panel,
 						DSI_CMD_SET_AOD_OFF_NEW);
-				dsi_panel_update_backlight(panel,
+			}
+			if (!rc) {
+				panel->aod_status = 0;
+				aod_complete = false;
+				if (!aod_real_flag)
+					rc = dsi_panel_update_backlight(panel,
 						panel->bl_config.bl_level);
 			}
-			aod_complete = false;
 		}
 	}
-
-	panel->aod_mode = level;
+	mutex_unlock(&panel->panel_lock);
 
 	return rc;
+}
+
+int dsi_panel_init_display_modes(struct dsi_panel *panel)
+{
+	int rc;
+
+	if (!panel)
+		return -EINVAL;
+
+	if (panel->hbm_mode) {
+		rc = dsi_panel_apply_hbm_mode(panel);
+		if (rc)
+			return rc;
+	}
+
+	/* The default colour mode is not part of the panel on-command set. */
+	rc = dsi_panel_apply_display_mode(panel);
+	if (rc)
+		return rc;
+
+	if (panel->aod_mode == 2)
+		return dsi_panel_set_aod_mode(panel, 2);
+
+	return 0;
 }
 
 static int dsi_panel_pinctrl_deinit(struct dsi_panel *panel)
@@ -1977,7 +2049,7 @@ const char *cmd_set_prop_map[DSI_CMD_SET_MAX] = {
 	"qcom,mdss-dsi-panel-hbm-on-command-3",
 	"qcom,mdss-dsi-panel-hbm-on-command-4",
 	"qcom,mdss-dsi-panel-hbm-on-command-5",
-	"qcom,mdss-dsi-panel-hbm-on-command-6",
+	"qcom,mdss-dsi-panel-hbm-max-brightness-command-on",
 	"qcom,mdss-dsi-panel-aod-on-command-1",
 	"qcom,mdss-dsi-panel-aod-on-command-2",
 	"qcom,mdss-dsi-panel-aod-off-command",
@@ -1985,6 +2057,10 @@ const char *cmd_set_prop_map[DSI_CMD_SET_MAX] = {
 	"qcom,mdss-dsi-panel-hbm-off-aod-on-command",
 	"qcom,mdss-dsi-panel-aod-off-samsung-command",
 	"qcom,mdss-dsi-panel-aod-off-new-command",
+	"qcom,mdss-dsi-panel-display-srgb-color-mode-on-command",
+	"qcom,mdss-dsi-panel-display-p3-mode-on-command",
+	"qcom,mdss-dsi-panel-display-wide-color-mode-on-command",
+	"qcom,mdss-dsi-panel-dci-p3-off-command",
 };
 
 const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
@@ -2020,7 +2096,7 @@ const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
 	"qcom,mdss-dsi-hbm-on-command-state",
 	"qcom,mdss-dsi-hbm-on-command-state",
 	"qcom,mdss-dsi-panel-hbm-on-command-5-state",
-	"qcom,mdss-dsi-hbm-on-command-state",
+	"qcom,mdss-dsi-panel-hbm-max-brightness-command-on-state",
 	"qcom,mdss-dsi-aod-on-command-state",
 	"qcom,mdss-dsi-aod-on-command-state",
 	"qcom,mdss-dsi-aod-off-command-state",
@@ -2028,6 +2104,10 @@ const char *cmd_set_state_map[DSI_CMD_SET_MAX] = {
 	"qcom,mdss-dsi-panel-hbm-off-aod-on-command-state",
 	"qcom,mdss-dsi-panel-aod-off-samsung-command-state",
 	"qcom,mdss-dsi-panel-aod-off-new-command-state",
+	"qcom,mdss-dsi-panel-display-srgb-color-mode-on-command-state",
+	"qcom,mdss-dsi-panel-display-p3-mode-on-command-state",
+	"qcom,mdss-dsi-panel-display-wide-color-mode-on-command-state",
+	"qcom,mdss-dsi-panel-dci-p3-off-command-state",
 };
 
 int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt)
@@ -4950,6 +5030,8 @@ int dsi_panel_enable(struct dsi_panel *panel)
 
 error:
 	mutex_unlock(&panel->panel_lock);
+	if (!rc)
+		rc = dsi_panel_init_display_modes(panel);
 	return rc;
 }
 

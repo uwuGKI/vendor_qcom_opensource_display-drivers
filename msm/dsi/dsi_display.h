@@ -198,6 +198,7 @@ struct dsi_display_ext_bridge {
  * @tx_cmd_buf_ndx:   Index to the DSI debugfs TX CMD buffer.
  * @cmd_set:	      Debugfs TX cmd set.
  * @enabled:	      Boolean to indicate display enabled.
+ * @sysfs_initialized: Display attributes and optional main_display link exist.
  */
 struct dsi_display {
 	struct platform_device *pdev;
@@ -211,6 +212,7 @@ struct dsi_display {
 	bool is_cont_splash_enabled;
 	bool sw_te_using_wd;
 	struct mutex display_lock;
+	bool sysfs_initialized;
 	int disp_te_gpio;
 	bool is_te_irq_enabled;
 	struct completion esd_te_gate;
