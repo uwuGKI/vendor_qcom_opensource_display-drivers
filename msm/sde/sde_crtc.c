@@ -23,6 +23,8 @@
 #include <linux/ktime.h>
 #include <drm/sde_drm.h>
 #include <drm/drm_mode.h>
+#include <drm/drm_drv.h>
+#include <drm/drm_modeset_lock.h>
 #include <drm/drm_crtc.h>
 #include <drm/drm_probe_helper.h>
 #include <drm/drm_flip_work.h>
@@ -6171,62 +6173,76 @@ ssize_t oneplus_display_notify_aod_hid(struct device *dev,
 	return count;
 }
 
+/* The caller holds the modeset locks and owns the request-state rollback. */
+static int oneplus_display_commit(struct dsi_display *display,
+		struct drm_modeset_acquire_ctx *ctx)
+{
+	struct drm_atomic_state *state;
+	struct drm_crtc_state *crtc_state;
+	struct drm_connector *connector = display->drm_conn;
+	int err;
+
+	if (!connector->state || !connector->state->crtc)
+		return -ENODEV;
+
+	state = drm_atomic_state_alloc(display->drm_dev);
+	if (!state)
+		return -ENOMEM;
+
+	state->acquire_ctx = ctx;
+	crtc_state = drm_atomic_get_crtc_state(state, connector->state->crtc);
+	if (IS_ERR(crtc_state))
+		err = PTR_ERR(crtc_state);
+	else
+		err = drm_atomic_commit(state);
+	drm_atomic_state_put(state);
+
+	return err;
+}
+
 ssize_t oneplus_display_notify_fp_press(struct device *dev,
 		struct device_attribute *attr,
 		const char *buf, size_t count)
 {
 	struct dsi_display *display = get_main_display();
 	struct drm_device *drm_dev;
-	struct drm_connector *dsi_connector;
-	struct drm_mode_config *mode_config;
-	struct drm_atomic_state *state;
-	struct drm_crtc_state *crtc_state;
-	struct drm_crtc *crtc;
+	struct drm_modeset_acquire_ctx ctx;
 	struct msm_drm_private *priv;
-	int err, onscreenfp_status = 0;
+	int err, onscreenfp_status, old_status;
 	ktime_t now;
-	bool need_commit = false;
 
 	if (!display || !display->drm_dev || !display->drm_conn ||
-			!display->panel)
+			!display->panel || !display->drm_dev->dev_private)
 		return -EINVAL;
 
 	drm_dev = display->drm_dev;
-	dsi_connector = display->drm_conn;
-	mode_config = &drm_dev->mode_config;
+	priv = drm_dev->dev_private;
 
-	sscanf(buf, "%du", &onscreenfp_status);
+	err = kstrtoint(buf, 10, &onscreenfp_status);
+	if (err)
+		return err;
 	onscreenfp_status = !!onscreenfp_status;
-	if (onscreenfp_status == oneplus_onscreenfp_status) {
-		SDE_ATRACE_END("oneplus_display_notify_fp_press");
-		return count;
-	}
 
+	SDE_ATRACE_BEGIN("oneplus_display_notify_fp_press");
+	DRM_MODESET_LOCK_ALL_BEGIN(drm_dev, ctx, 0, err);
+	if (onscreenfp_status == oneplus_onscreenfp_status)
+		goto out;
+
+	old_status = oneplus_onscreenfp_status;
 	SDE_DEBUG("notify fingerpress %d\n", onscreenfp_status);
 	oneplus_onscreenfp_status = onscreenfp_status;
 
-	drm_modeset_lock_all(drm_dev);
-	state = drm_atomic_state_alloc(drm_dev);
-	if (!state) {
-		drm_modeset_unlock_all(drm_dev);
-		return -ENOMEM;
-	}
-	state->acquire_ctx = mode_config->acquire_ctx;
-	crtc = dsi_connector->state->crtc;
-	crtc_state = drm_atomic_get_crtc_state(state, crtc);
-	priv = drm_dev->dev_private;
 	now = ktime_get();
-	need_commit = (((now - priv->commit_end_time) > 20000000) &&
-			display->panel->aod_status == 0);
-
-	if (need_commit) {
-		err = drm_atomic_commit(state);
-		if (err < 0)
-			drm_atomic_state_clear(state);
+	if ((now - priv->commit_end_time) > 20000000 &&
+			display->panel->aod_status == 0) {
+		err = oneplus_display_commit(display, &ctx);
+		if (err)
+			oneplus_onscreenfp_status = old_status;
 	}
-	drm_modeset_unlock_all(drm_dev);
+out:
+	DRM_MODESET_LOCK_ALL_END(drm_dev, ctx, err);
 	SDE_ATRACE_END("oneplus_display_notify_fp_press");
-	return count;
+	return err ? err : count;
 }
 
 ssize_t oneplus_display_notify_dim(struct device *dev,
@@ -6235,39 +6251,38 @@ ssize_t oneplus_display_notify_dim(struct device *dev,
 {
 	struct dsi_display *display = get_main_display();
 	struct drm_device *drm_dev;
-	struct drm_connector *dsi_connector;
-	struct drm_mode_config *mode_config;
-	struct drm_atomic_state *state;
-	struct drm_crtc_state *crtc_state;
-	struct drm_crtc *crtc;
-	int dim_status = 0, err;
+	struct drm_modeset_acquire_ctx ctx;
+	int requested_dim, dim_status, err;
+	int old_dim, old_fp, old_aod_fod, old_aod_dc, old_backup_dim;
+	bool old_enable, old_backup_enable;
 
 	if (!display || !display->drm_dev || !display->drm_conn ||
 			!display->panel)
 		return -EINVAL;
 
 	drm_dev = display->drm_dev;
-	dsi_connector = display->drm_conn;
-	mode_config = &drm_dev->mode_config;
+	err = kstrtoint(buf, 10, &requested_dim);
+	if (err)
+		return err;
 
 	SDE_ATRACE_BEGIN("oneplus_display_notify_dim");
-	err = sscanf(buf, "%du", &dim_status);
-	if (err < 0)
-		SDE_ERROR("oneplus_display_notify_dim sscanf failed\n");
+	DRM_MODESET_LOCK_ALL_BEGIN(drm_dev, ctx, 0, err);
+	dim_status = requested_dim;
+	old_dim = oneplus_dim_status;
+	old_fp = oneplus_onscreenfp_status;
+	old_aod_fod = oneplus_aod_fod;
+	old_aod_dc = oneplus_aod_dc;
+	old_enable = oneplus_dimlayer_hbm_enable;
+	old_backup_dim = backup_dim_status;
+	old_backup_enable = backup_dimlayer_hbm;
 
 	SDE_DEBUG("notify dim %d\n", dim_status);
 	if (oneplus_panel_status == 0)
 		dim_status = 0;
 
 	if (display->panel->aod_status == 0 && (dim_status == 2)) {
-		if (dim_status == oneplus_dim_status) {
-			SDE_ATRACE_END("oneplus_display_notify_dim");
-			return count;
-		}
-
 		oneplus_dim_status = dim_status;
-		SDE_ATRACE_END("oneplus_display_notify_dim");
-		return count;
+		goto out;
 
 	} else if (display->panel->aod_status == 1 && dim_status == 2) {
 		oneplus_onscreenfp_status = 1;
@@ -6282,7 +6297,7 @@ ssize_t oneplus_display_notify_dim(struct device *dev,
 		oneplus_onscreenfp_status = 0;
 
 	if (dim_status == oneplus_dim_status)
-		return count;
+		goto out;
 
 	oneplus_dim_status = dim_status;
 	oneplus_dimlayer_hbm_enable = oneplus_dim_status != 0;
@@ -6290,27 +6305,26 @@ ssize_t oneplus_display_notify_dim(struct device *dev,
 	backup_dim_status = oneplus_dim_status;
 	if (oneplus_dim_status == 1 && HBM_flag) {
 		SDE_DEBUG("notify dim not commit\n");
-		return count;
+		goto out;
 	}
 
-	drm_modeset_lock_all(drm_dev);
-	state = drm_atomic_state_alloc(drm_dev);
-	if (!state) {
-		drm_modeset_unlock_all(drm_dev);
-		return -ENOMEM;
-	}
-	state->acquire_ctx = mode_config->acquire_ctx;
-	crtc = dsi_connector->state->crtc;
-	crtc_state = drm_atomic_get_crtc_state(state, crtc);
 	if ((oneplus_dim_status != 0) && (oneplus_dim_status != 5)) {
-		err = drm_atomic_commit(state);
-		if (err < 0)
-			drm_atomic_state_clear(state);
+		err = oneplus_display_commit(display, &ctx);
+		if (err) {
+			oneplus_dim_status = old_dim;
+			oneplus_onscreenfp_status = old_fp;
+			oneplus_aod_fod = old_aod_fod;
+			oneplus_aod_dc = old_aod_dc;
+			oneplus_dimlayer_hbm_enable = old_enable;
+			backup_dim_status = old_backup_dim;
+			backup_dimlayer_hbm = old_backup_enable;
+		}
 	}
-	drm_modeset_unlock_all(drm_dev);
+out:
+	DRM_MODESET_LOCK_ALL_END(drm_dev, ctx, err);
 	SDE_ATRACE_END("oneplus_display_notify_dim");
 
-	return count;
+	return err ? err : count;
 }
 EXPORT_SYMBOL(oneplus_display_notify_aod_hid);
 EXPORT_SYMBOL(oneplus_display_notify_fp_press);
