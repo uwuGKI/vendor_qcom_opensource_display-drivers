@@ -833,6 +833,8 @@ static int _sde_connector_update_bl_scale(struct sde_connector *c_conn)
 		SDE_ERROR("Invalid params sde_connector null\n");
 		return -EINVAL;
 	}
+	if (!c_conn->ops.set_backlight)
+		return -EOPNOTSUPP;
 
 	dsi_display = c_conn->display;
 	if (!dsi_display || !dsi_display->panel) {
@@ -861,9 +863,10 @@ static int _sde_connector_update_bl_scale(struct sde_connector *c_conn)
 		bl_config->bl_level);
 	rc = c_conn->ops.set_backlight(&c_conn->base,
 			dsi_display, bl_config->bl_level);
-	if (!rc)
+	if (!rc) {
 		sde_dimming_bl_notify(c_conn, bl_config);
-	c_conn->unset_bl_level = 0;
+		c_conn->unset_bl_level = 0;
+	}
 
 	return rc;
 }
@@ -879,16 +882,22 @@ static int _sde_connector_update_bl_scale(struct sde_connector *c_conn)
 int sde_connector_update_backlight(struct drm_connector *connector)
 {
 	struct sde_connector *c_conn;
+	int old_enabled, rc;
+
+	if (!connector)
+		return -EINVAL;
+	c_conn = to_sde_connector(connector);
+	if (c_conn->connector_type != DRM_MODE_CONNECTOR_DSI)
+		return 0;
 
 	if (op_dimlayer_bl != op_dimlayer_bl_enabled) {
-		c_conn = to_sde_connector(connector);
-		if (!c_conn) {
-			SDE_ERROR("Invalid params sde_connector null\n");
-			return -EINVAL;
-		}
-
+		old_enabled = op_dimlayer_bl_enabled;
 		op_dimlayer_bl_enabled = op_dimlayer_bl;
-		_sde_connector_update_bl_scale(c_conn);
+		rc = _sde_connector_update_bl_scale(c_conn);
+		if (rc) {
+			op_dimlayer_bl_enabled = old_enabled;
+			return rc;
+		}
 	}
 
 	return 0;
@@ -902,10 +911,9 @@ int sde_connector_update_backlight(struct drm_connector *connector)
  */
 static int _sde_connector_update_hbm(struct sde_connector *c_conn)
 {
-	struct drm_connector *connector;
 	struct dsi_display *dsi_display;
 	struct dsi_panel *panel;
-	bool fingerprint_mode;
+	bool fingerprint_mode, aod_exit;
 	int rc = 0;
 
 	if (!c_conn) {
@@ -915,8 +923,6 @@ static int _sde_connector_update_hbm(struct sde_connector *c_conn)
 
 	if (c_conn->connector_type != DRM_MODE_CONNECTOR_DSI)
 		return 0;
-
-	connector = &c_conn->base;
 
 	dsi_display = c_conn->display;
 	if (!dsi_display || !dsi_display->panel) {
@@ -931,6 +937,7 @@ static int _sde_connector_update_hbm(struct sde_connector *c_conn)
 		return 0;
 
 	panel = dsi_display->panel;
+	mutex_lock(&panel->panel_lock);
 
 	if (panel->aod_status == 1) {
 		fingerprint_mode = sde_crtc_get_fingerprint_mode(
@@ -944,45 +951,42 @@ static int _sde_connector_update_hbm(struct sde_connector *c_conn)
 			fingerprint_mode = true;
 	}
 
-	if (fingerprint_mode == panel->is_hbm_enabled)
+	if (fingerprint_mode == panel->is_hbm_enabled &&
+			fingerprint_mode == HBM_flag) {
+		mutex_unlock(&panel->panel_lock);
 		return 0;
-
-	panel->is_hbm_enabled = fingerprint_mode;
+	}
+	aod_exit = panel->aod_status == 1 && oneplus_dim_status == 5;
 
 	if (fingerprint_mode) {
-		HBM_flag = true;
 		SDE_ATRACE_BEGIN("set_hbm_on");
-		mutex_lock(&panel->panel_lock);
 		if (panel->aod_status == 1) {
 			SDE_DEBUG("Send DSI_CMD_AOD_OFF_HBM_ON_SETTING cmds\n");
 			rc = dsi_panel_tx_cmd_set_op(panel,
 					DSI_CMD_AOD_OFF_HBM_ON_SETTING);
-			aod_real_flag = true;
 		} else {
 			SDE_DEBUG("DSI_CMD_SET_HBM_ON_5\n");
 			rc = dsi_panel_tx_cmd_set_op(panel,
 					DSI_CMD_SET_HBM_ON_5);
 		}
-		mutex_unlock(&panel->panel_lock);
 		SDE_ATRACE_END("set_hbm_on");
 		if (rc) {
 			SDE_ERROR_CONN(c_conn,
 					"failed to send DSI_CMD_HBM_ON rc=%d\n",
 					rc);
-			return rc;
+			goto unlock;
 		}
+		HBM_flag = true;
+		panel->is_hbm_enabled = true;
+		if (panel->aod_status == 1)
+			aod_real_flag = true;
 	} else {
 		SDE_ATRACE_BEGIN("set_hbm_off");
-		HBM_flag = false;
-		mutex_lock(&panel->panel_lock);
 		if (panel->aod_status == 1) {
 			if (oneplus_dim_status == 5) {
 				rc = dsi_panel_tx_cmd_set_op(panel,
 						DSI_CMD_SET_HBM_OFF);
 				SDE_DEBUG("Send DSI_CMD_SET_HBM_OFF cmds\n");
-				aod_real_flag = true;
-				oneplus_dim_status = 0;
-				aod_layer_hide = 1;
 			} else {
 				rc = dsi_panel_tx_cmd_set_op(panel,
 					DSI_CMD_HBM_OFF_AOD_ON_SETTING);
@@ -993,17 +997,30 @@ static int _sde_connector_update_hbm(struct sde_connector *c_conn)
 					DSI_CMD_SET_HBM_OFF);
 		}
 		SDE_ATRACE_END("set_hbm_off");
-		mutex_unlock(&panel->panel_lock);
-		_sde_connector_update_bl_scale(c_conn);
 		if (rc) {
 			SDE_ERROR_CONN(c_conn,
 					"failed to send DSI_CMD_HBM_OFF rc=%d\n",
 					rc);
-			return rc;
+			goto unlock;
+		}
+		HBM_flag = false;
+		/* set_backlight takes panel_lock, so release it for restoration. */
+		mutex_unlock(&panel->panel_lock);
+		rc = _sde_connector_update_bl_scale(c_conn);
+		mutex_lock(&panel->panel_lock);
+		if (rc)
+			goto unlock;
+		panel->is_hbm_enabled = false;
+		if (aod_exit) {
+			aod_real_flag = true;
+			oneplus_dim_status = 0;
+			aod_layer_hide = 1;
 		}
 	}
 
-	return 0;
+unlock:
+	mutex_unlock(&panel->panel_lock);
+	return rc;
 }
 
 void sde_connector_set_colorspace(struct sde_connector *c_conn)
@@ -1165,7 +1182,9 @@ static int _sde_connector_update_dirty_properties(
 	 * for updating backlight if any unset backlight level is present
 	 */
 	if (c_conn->bl_scale_dirty || c_conn->unset_bl_level) {
-		_sde_connector_update_bl_scale(c_conn);
+		rc = _sde_connector_update_bl_scale(c_conn);
+		if (rc)
+			return rc;
 		c_conn->bl_scale_dirty = false;
 	}
 
@@ -1235,7 +1254,7 @@ int sde_connector_pre_kickoff(struct drm_connector *connector)
 	}
 
 	if (!c_conn->ops.pre_kickoff)
-		return 0;
+		goto end;
 
 	params.rois = &c_state->rois;
 	params.hdr_meta = &c_state->hdr_meta;
@@ -1244,9 +1263,9 @@ int sde_connector_pre_kickoff(struct drm_connector *connector)
 
 	rc = c_conn->ops.pre_kickoff(connector, c_conn->display, &params);
 
+end:
 	if (c_conn->connector_type == DRM_MODE_CONNECTOR_DSI)
 		display->queue_cmd_waits = false;
-end:
 	return rc;
 }
 
