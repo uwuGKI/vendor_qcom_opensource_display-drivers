@@ -4951,6 +4951,8 @@ static struct drm_crtc_state *sde_crtc_duplicate_state(struct drm_crtc *crtc)
 	msm_property_duplicate_state(&sde_crtc->property_info,
 			old_cstate, cstate,
 			&cstate->property_state, cstate->property_values);
+	/* Rebuild the private dim-layer pointer during atomic check. */
+	cstate->fingerprint_dim_layer = NULL;
 	sde_cp_duplicate_state_info(&old_cstate->base, &cstate->base);
 
 	/* duplicate base helper */
@@ -5908,6 +5910,9 @@ static int _sde_crtc_noise_layer_check_zpos(struct sde_crtc_state *cstate,
 	return 0;
 }
 
+static int sde_crtc_onscreenfinger_atomic_check(struct sde_crtc_state *cstate,
+		struct plane_state *pstates, int cnt);
+
 static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 		struct sde_crtc *sde_crtc,
 		struct plane_state *pstates,
@@ -5915,7 +5920,7 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 		struct drm_display_mode *mode,
 		int cnt)
 {
-	int rc = 0, i, z_pos;
+	int rc = 0, i, j, z_pos, stage;
 	u32 zpos_cnt = 0;
 	struct drm_crtc *crtc;
 	struct sde_kms *kms;
@@ -5924,7 +5929,8 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 	crtc = &sde_crtc->base;
 	kms = _sde_crtc_get_kms(crtc);
 
-	if (!kms || !kms->catalog) {
+	if (!kms || !kms->catalog || !kms->catalog->mixer_count ||
+			!kms->catalog->mixer[0].sblk) {
 		SDE_ERROR("Invalid kms\n");
 		return -EINVAL;
 	}
@@ -5935,7 +5941,7 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 	if (rc)
 		return rc;
 
-	if (!sde_is_custom_client()) {
+	if (cnt && !sde_is_custom_client()) {
 		int stage_old = pstates[0].stage;
 
 		z_pos = 0;
@@ -5945,6 +5951,24 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 			stage_old = pstates[i].stage;
 			pstates[i].stage = z_pos;
 		}
+	}
+
+	/* Bound custom zpos before FOD reserves a stage by incrementing it. */
+	for (i = 0; i < cnt; i++)
+		if (pstates[i].stage < 0 ||
+				pstates[i].stage >= SDE_STAGE_MAX - SDE_STAGE_0)
+			return -EINVAL;
+
+	/* Reserve the FOD stage after normalization so it cannot be collapsed. */
+	rc = sde_crtc_onscreenfinger_atomic_check(cstate, pstates, cnt);
+	if (rc)
+		return rc;
+
+	if (cstate->fingerprint_dim_layer) {
+		for (i = 0; i < cstate->num_dim_layers; i++)
+			if (cstate->fingerprint_dim_layer->stage ==
+					cstate->dim_layer[i].stage)
+				return -EINVAL;
 	}
 
 	z_pos = -1;
@@ -5959,7 +5983,7 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 		}
 
 		/* verify z_pos setting before using it */
-		if (z_pos >= SDE_STAGE_MAX - SDE_STAGE_0) {
+		if (z_pos < 0 || z_pos >= SDE_STAGE_MAX - SDE_STAGE_0) {
 			SDE_ERROR("> %d plane stages assigned\n",
 					SDE_STAGE_MAX - SDE_STAGE_0);
 			return -EINVAL;
@@ -5972,10 +5996,18 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 		rc = _sde_crtc_noise_layer_check_zpos(cstate, z_pos);
 		if (rc)
 			break;
+		stage = z_pos;
 		if (!test_bit(SDE_FEATURE_BASE_LAYER, kms->catalog->features))
-			pstates[i].sde_pstate->stage = z_pos + SDE_STAGE_0;
-		else
-			pstates[i].sde_pstate->stage = z_pos;
+			stage += SDE_STAGE_0;
+		if (stage > kms->catalog->mixer[0].sblk->maxblendstages)
+			return -EINVAL;
+		if (cstate->fingerprint_dim_layer &&
+				stage == cstate->fingerprint_dim_layer->stage)
+			return -EINVAL;
+		for (j = 0; j < cstate->num_dim_layers; j++)
+			if (stage == cstate->dim_layer[j].stage)
+				return -EINVAL;
+		pstates[i].sde_pstate->stage = stage;
 
 		SDE_DEBUG("%s: layout %d, zpos %d", sde_crtc->name, layout,
 				z_pos);
@@ -5989,7 +6021,7 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
  * Ported from the SDM845 4.19 OnePlus display tree
  * (techpack/display/msm/sde/sde_crtc.c).  The plane marker, dim-layer
  * alpha tables and the event contract are the ones the shipped fingerprint
- * userspace expects; only the 5.15 api differences are adapted.
+ * userspace expects, with native 5.15 state and mixer validation.
  * ------------------------------------------------------------------------ */
 
 /* shared with sde_connector.c / dsi_display.c (single display module) */
@@ -6338,20 +6370,24 @@ static int sde_crtc_config_fingerprint_dim_layer(
 
 	cstate = to_sde_crtc_state(crtc_state);
 
-	if (cstate->num_dim_layers == SDE_MAX_DIM_LAYERS - 1) {
+	cstate->fingerprint_dim_layer = NULL;
+
+	if (!alpha)
+		return 0;
+
+	if (cstate->num_dim_layers >= SDE_MAX_DIM_LAYERS) {
 		SDE_ERROR("failed to get available dim layer for custom\n");
 		return -EINVAL;
 	}
 
-	if (!alpha) {
-		cstate->fingerprint_dim_layer = NULL;
-		return 0;
-	}
+	if (!kms->catalog->mixer_count || !kms->catalog->mixer[0].sblk ||
+			stage < 0 || stage >= SDE_STAGE_MAX - SDE_STAGE_0)
+		return -EINVAL;
 
 	if (!test_bit(SDE_FEATURE_BASE_LAYER, kms->catalog->features))
 		stage += SDE_STAGE_0;
 
-	if (stage >= kms->catalog->mixer[0].sblk->maxblendstages)
+	if (stage > kms->catalog->mixer[0].sblk->maxblendstages)
 		return -EINVAL;
 
 	fingerprint_dim_layer = &cstate->dim_layer[cstate->num_dim_layers];
@@ -6532,15 +6568,7 @@ static int _sde_crtc_atomic_check_pstates(struct drm_crtc *crtc,
 	if (rc)
 		return rc;
 
-	/*
-	 * OnePlus on-screen-fingerprint pass: marks the FOD dim layer and
-	 * adjusts stages before the generic zpos validation runs.
-	 */
-	rc = sde_crtc_onscreenfinger_atomic_check(cstate, pstates, cnt);
-	if (rc)
-		return rc;
-
-	/* assign mixer stages based on sorted zpos property */
+	/* Normalize zpos, reserve the FOD dim layer and validate final stages. */
 	rc = _sde_crtc_check_zpos(state, sde_crtc, pstates, cstate, mode, cnt);
 	if (rc)
 		return rc;
