@@ -124,6 +124,7 @@ enum msm_mdp_plane_property {
 
 	/* range properties */
 	PLANE_PROP_ZPOS = PLANE_PROP_BLOBCOUNT,
+	PLANE_PROP_CUSTOM,
 	PLANE_PROP_ALPHA,
 	PLANE_PROP_COLOR_FILL,
 	PLANE_PROP_H_DECIMATE,
@@ -1026,6 +1027,13 @@ struct msm_drm_private {
 	uint32_t pending_crtcs;
 	uint32_t pending_planes;
 	wait_queue_head_t pending_crtcs_event;
+
+	/*
+	 * Time the last atomic commit finished.  The OnePlus on-screen
+	 * fingerprint path uses this to decide whether a new commit is still
+	 * needed (4.19 techpack/display/msm/msm_drv.h).
+	 */
+	ktime_t commit_end_time;
 
 	unsigned int num_planes;
 	struct drm_plane *planes[MAX_PLANES];

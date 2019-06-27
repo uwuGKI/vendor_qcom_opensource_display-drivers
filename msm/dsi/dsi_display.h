@@ -686,6 +686,58 @@ int dsi_display_set_backlight(struct drm_connector *connector,
 		void *display, u32 bl_lvl);
 
 /**
+ * get_main_display() - return the primary DSI display handle
+ *
+ * Returns the dsi_display recorded for the primary display, or NULL before
+ * the primary panel modes have been built.  This is the 4.19 OnePlus entry
+ * point the FOD connector code uses.
+ */
+struct dsi_display *get_main_display(void);
+
+/**
+ * dsi_display_set_hbm_mode() - set panel high-brightness mode
+ * @connector: Pointer to drm connector structure
+ * @level:     0 = HBM off, 1..6 = HBM on command set
+ *
+ * Returns: Zero on success
+ */
+int dsi_display_set_hbm_mode(struct drm_connector *connector, int level);
+
+/**
+ * dsi_display_get_hbm_mode() - get current panel high-brightness mode
+ * @connector: Pointer to drm connector structure
+ */
+int dsi_display_get_hbm_mode(struct drm_connector *connector);
+
+/**
+ * dsi_display_set_fp_hbm_mode() - set the fingerprint HBM (FOD) mode
+ * @connector: Pointer to drm connector structure
+ * @level:     0 = off, non-zero = fingerprint HBM on
+ *
+ * This backs the OnePlus "force_screenfp" sysfs node.
+ */
+int dsi_display_set_fp_hbm_mode(struct drm_connector *connector, int level);
+
+/**
+ * dsi_display_get_fp_hbm_mode() - get the fingerprint HBM (FOD) mode
+ * @connector: Pointer to drm connector structure
+ */
+int dsi_display_get_fp_hbm_mode(struct drm_connector *connector);
+
+/**
+ * dsi_display_set_aod_mode() - set panel always-on-display mode
+ * @connector: Pointer to drm connector structure
+ * @level:     1/2 = AOD on command set, 0 = AOD off
+ */
+int dsi_display_set_aod_mode(struct drm_connector *connector, int level);
+
+/**
+ * dsi_display_get_aod_mode() - get current panel AOD mode
+ * @connector: Pointer to drm connector structure
+ */
+int dsi_display_get_aod_mode(struct drm_connector *connector);
+
+/**
  * dsi_display_check_status() - check if panel is dead or alive
  * @connector:          Pointer to drm connector structure
  * @display:            Handle to display.

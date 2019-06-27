@@ -241,6 +241,15 @@ struct dsi_panel {
 
 	struct dsi_regulator_info power_info;
 	struct dsi_backlight_config bl_config;
+
+	/* OnePlus high-brightness/FOD panel state, 4.19 contract */
+	int hbm_mode;
+	int aod_mode;
+	int aod_status;
+	int hbm_backlight;
+	bool is_hbm_enabled;
+	int op_force_screenfp;
+	bool dim_status;
 	struct dsi_panel_reset_config reset_config;
 	struct dsi_pinctrl_info pinctrl;
 	struct drm_panel_hdr_properties hdr_props;
@@ -359,6 +368,28 @@ int dsi_panel_post_unprepare(struct dsi_panel *panel);
 
 int dsi_panel_set_backlight(struct dsi_panel *panel, u32 bl_lvl);
 
+int dsi_panel_update_backlight(struct dsi_panel *panel, u32 bl_lvl);
+
+/**
+ * dsi_panel_tx_cmd_set_op - send a panel command set without taking the
+ *                           panel lock
+ * @panel: DSI panel
+ * @type: command set to send
+ *
+ * Callers must hold panel->panel_lock.  This is the 4.19 OnePlus helper the
+ * FOD connector path uses so the HBM/AOD command and the backlight restore
+ * are one locked sequence.
+ */
+int dsi_panel_tx_cmd_set_op(struct dsi_panel *panel,
+		enum dsi_cmd_set_type type);
+
+/**
+ * dsi_panel_set_aod_mode - send the OnePlus AOD on/off command set
+ * @panel: DSI panel
+ * @level: 1 = AOD on command 1, 2 = AOD on command 2, 0 = AOD off
+ */
+int dsi_panel_set_aod_mode(struct dsi_panel *panel, int level);
+
 int dsi_panel_update_pps(struct dsi_panel *panel);
 
 int dsi_panel_send_qsync_on_dcs(struct dsi_panel *panel,
@@ -400,6 +431,17 @@ void dsi_panel_calc_dsi_transfer_time(struct dsi_host_common_cfg *config,
 		struct dsi_display_mode *mode, u32 frame_threshold_us);
 
 int dsi_panel_get_cmd_pkt_count(const char *data, u32 length, u32 *cnt);
+
+/**
+ * dsi_panel_apply_hbm_mode - send the OnePlus HBM command set for
+ *                            panel->hbm_mode
+ * @panel: DSI panel
+ *
+ * hbm_mode 0 sends the HBM-off command set, 1..6 send the matching HBM-on
+ * set.  The 4.19 fajita userspace uses mode 5 for the on-screen fingerprint
+ * highlight.
+ */
+int dsi_panel_apply_hbm_mode(struct dsi_panel *panel);
 
 int dsi_panel_alloc_cmd_packets(struct dsi_panel_cmd_set *cmd,
 		u32 packet_count);

@@ -29,8 +29,10 @@
 #include <soc/qcom/of_common.h>
 #include <linux/version.h>
 #include <linux/soc/qcom/qcom_sync_file.h>
+#include <linux/msm_drm_notify.h>
 
 #include "sde_kms.h"
+#include "dsi_display.h"
 #include "sde_hw_lm.h"
 #include "sde_hw_ctl.h"
 #include "sde_hw_dspp.h"
@@ -2004,6 +2006,9 @@ static void _sde_crtc_blend_setup_mixer(struct drm_crtc *crtc,
 						mixer, &cstate->dim_layer[i]);
 			clear_bit(SDE_CRTC_DIRTY_DIM_LAYERS, cstate->dirty);
 		}
+		if (cstate->fingerprint_dim_layer)
+			_sde_crtc_setup_dim_layer_cfg(crtc, sde_crtc,
+					mixer, cstate->fingerprint_dim_layer);
 	}
 
 end:
@@ -3249,6 +3254,30 @@ void sde_crtc_complete_commit(struct drm_crtc *crtc,
 		sde_crtc_event_notify(crtc, DRM_EVENT_CRTC_POWER, &power_on, sizeof(u32));
 
 	sde_core_perf_crtc_update(crtc, 0, false);
+
+	/*
+	 * OnePlus FOD press/release event.  The fingerprint HAL blocks on this
+	 * notification to know when the display has actually committed the
+	 * highlight layer, so it must be fired after the kickoff completes.
+	 */
+	if (old_state) {
+		struct sde_crtc_state *old_cstate = to_sde_crtc_state(old_state);
+		struct sde_crtc_state *cstate = to_sde_crtc_state(crtc->state);
+
+		if (old_cstate->fingerprint_pressed !=
+				cstate->fingerprint_pressed) {
+			struct msm_drm_notifier notifier_data;
+			int blank = cstate->fingerprint_pressed;
+
+			notifier_data.data = &blank;
+			notifier_data.id = MSM_DRM_PRIMARY_DISPLAY;
+			SDE_DEBUG("fingerprint status: %s\n",
+					blank ? "pressed" : "up");
+			msm_drm_notifier_call_chain(
+					MSM_DRM_ONSCREENFINGERPRINT_EVENT,
+					&notifier_data);
+		}
+	}
 }
 
 /**
@@ -5954,6 +5983,526 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 	return rc;
 }
 
+/* ------------------------------------------------------------------------ *
+ * OnePlus on-screen fingerprint (FOD) support
+ *
+ * Ported from the SDM845 4.19 OnePlus display tree
+ * (techpack/display/msm/sde/sde_crtc.c).  The plane marker, dim-layer
+ * alpha tables and the event contract are the ones the shipped fingerprint
+ * userspace expects; only the 5.15 api differences are adapted.
+ * ------------------------------------------------------------------------ */
+
+/* shared with sde_connector.c / dsi_display.c (single display module) */
+bool oneplus_dimlayer_hbm_enable;
+int oneplus_onscreenfp_status;
+int oneplus_dim_status;
+int oneplus_aod_hid;
+int oneplus_onscreenaod_hid;
+int oneplus_aod_fod;
+int oneplus_aod_dc;
+int oneplus_force_screenfp;
+int oneplus_panel_alpha;
+int oneplus_auth_status;
+int oneplus_panel_status;
+int op_dimlayer_bl_alpha = 260;
+int op_dimlayer_bl_enabled;
+int op_dimlayer_bl;
+int op_dimlayer_bl_enable;
+int op_dp_enable;
+int aod_layer_hide;
+bool HBM_flag;
+
+struct oneplus_ba {
+	u32 brightness;
+	u32 alpha;
+};
+
+static const struct oneplus_ba brightness_alpha_lut[] = {
+	{0, 0xff}, {1, 0xf1}, {2, 0xec}, {3, 0xeb}, {4, 0xea}, {6, 0xe8},
+	{10, 0xe4}, {20, 0xdc}, {30, 0xd4}, {45, 0xcc}, {70, 0xbe},
+	{100, 0xb3}, {150, 0xa6}, {227, 0x90}, {300, 0x83}, {400, 0x70},
+	{500, 0x60}, {600, 0x53}, {800, 0x3c}, {1023, 0x22}, {2000, 0x83},
+};
+
+static const struct oneplus_ba brightness_alpha_lut_dc[] = {
+	{0, 0xff}, {1, 0xe0}, {2, 0xd5}, {3, 0xd3}, {4, 0xd0}, {5, 0xce},
+	{6, 0xcb}, {8, 0xc8}, {10, 0xc4}, {15, 0xba}, {20, 0xb0}, {30, 0xa0},
+	{45, 0x8b}, {70, 0x72}, {100, 0x5a}, {150, 0x38}, {227, 0x0e},
+	{260, 0x00},
+};
+
+static int oneplus_interpolate(int x, int xa, int xb, int ya, int yb)
+{
+	int bf, factor, plus;
+	int sub = 0;
+
+	bf = 2 * (yb - ya) * (x - xa) / (xb - xa);
+	factor = bf / 2;
+	plus = bf % 2;
+	if ((xa - xb) && (yb - ya))
+		sub = 2 * (x - xa) * (x - xb) / (yb - ya) / (xa - xb);
+
+	return ya + factor + plus + sub;
+}
+
+static int oneplus_brightness_to_alpha(int brightness)
+{
+	int level = ARRAY_SIZE(brightness_alpha_lut);
+	int i;
+
+	for (i = 0; i < level; i++)
+		if (brightness_alpha_lut[i].brightness >= brightness)
+			break;
+
+	if (i == 0)
+		return brightness_alpha_lut[0].alpha;
+	else if (i == level)
+		return brightness_alpha_lut[level - 1].alpha;
+
+	return oneplus_interpolate(brightness,
+			brightness_alpha_lut[i - 1].brightness,
+			brightness_alpha_lut[i].brightness,
+			brightness_alpha_lut[i - 1].alpha,
+			brightness_alpha_lut[i].alpha);
+}
+
+static int oneplus_bl_to_alpha_dc(int brightness)
+{
+	int level = ARRAY_SIZE(brightness_alpha_lut_dc);
+	int i;
+
+	for (i = 0; i < level; i++)
+		if (brightness_alpha_lut_dc[i].brightness >= brightness)
+			break;
+
+	if (i == 0)
+		return brightness_alpha_lut_dc[0].alpha;
+	else if (i == level)
+		return brightness_alpha_lut_dc[level - 1].alpha;
+
+	return oneplus_interpolate(brightness,
+			brightness_alpha_lut_dc[i - 1].brightness,
+			brightness_alpha_lut_dc[i].brightness,
+			brightness_alpha_lut_dc[i - 1].alpha,
+			brightness_alpha_lut_dc[i].alpha);
+}
+
+int oneplus_get_panel_brightness_to_alpha(void)
+{
+	struct dsi_display *display = get_main_display();
+
+	if (!display || !display->panel)
+		return 0;
+
+	if (oneplus_panel_alpha)
+		return oneplus_panel_alpha;
+
+	if (oneplus_dimlayer_hbm_enable)
+		return oneplus_brightness_to_alpha(display->panel->hbm_backlight);
+
+	return oneplus_bl_to_alpha_dc(display->panel->hbm_backlight);
+}
+
+/*
+ * OnePlus on-screen-fingerprint sysfs notification handlers.
+ *
+ * These are the 4.19 drm_sysfs.c handlers (notify_fppress/notify_dim/
+ * notify_aod) moved into the display module, because in the 5.15 split the
+ * kernel core cannot call display-module symbols.  They trigger a display
+ * atomic commit so the FOD plane marker / dim layer state is re-evaluated.
+ */
+
+int oneplus_onscreenaod_hid;
+int oneplus_aod_hid;
+
+ssize_t oneplus_display_notify_aod_hid(struct device *dev,
+		struct device_attribute *attr,
+		const char *buf, size_t count)
+{
+	int onscreenaod_hid = 0;
+
+	SDE_ATRACE_BEGIN("aod_hid_node");
+
+	sscanf(buf, "%du", &onscreenaod_hid);
+	if (onscreenaod_hid == oneplus_onscreenaod_hid) {
+		SDE_ATRACE_END("aod_hid_node");
+		return count;
+	}
+
+	SDE_DEBUG("notify aod hid %d\n", onscreenaod_hid);
+
+	oneplus_onscreenaod_hid = onscreenaod_hid;
+	SDE_ATRACE_END("aod_hid_node");
+
+	return count;
+}
+
+ssize_t oneplus_display_notify_fp_press(struct device *dev,
+		struct device_attribute *attr,
+		const char *buf, size_t count)
+{
+	struct dsi_display *display = get_main_display();
+	struct drm_device *drm_dev;
+	struct drm_connector *dsi_connector;
+	struct drm_mode_config *mode_config;
+	struct drm_atomic_state *state;
+	struct drm_crtc_state *crtc_state;
+	struct drm_crtc *crtc;
+	struct msm_drm_private *priv;
+	int err, onscreenfp_status = 0;
+	ktime_t now;
+	bool need_commit = false;
+
+	if (!display || !display->drm_dev || !display->drm_conn ||
+			!display->panel)
+		return -EINVAL;
+
+	drm_dev = display->drm_dev;
+	dsi_connector = display->drm_conn;
+	mode_config = &drm_dev->mode_config;
+
+	sscanf(buf, "%du", &onscreenfp_status);
+	onscreenfp_status = !!onscreenfp_status;
+	if (onscreenfp_status == oneplus_onscreenfp_status) {
+		SDE_ATRACE_END("oneplus_display_notify_fp_press");
+		return count;
+	}
+
+	SDE_DEBUG("notify fingerpress %d\n", onscreenfp_status);
+	oneplus_onscreenfp_status = onscreenfp_status;
+
+	drm_modeset_lock_all(drm_dev);
+	state = drm_atomic_state_alloc(drm_dev);
+	if (!state) {
+		drm_modeset_unlock_all(drm_dev);
+		return -ENOMEM;
+	}
+	state->acquire_ctx = mode_config->acquire_ctx;
+	crtc = dsi_connector->state->crtc;
+	crtc_state = drm_atomic_get_crtc_state(state, crtc);
+	priv = drm_dev->dev_private;
+	now = ktime_get();
+	need_commit = (((now - priv->commit_end_time) > 20000000) &&
+			display->panel->aod_status == 0);
+
+	if (need_commit) {
+		err = drm_atomic_commit(state);
+		if (err < 0)
+			drm_atomic_state_clear(state);
+	}
+	drm_modeset_unlock_all(drm_dev);
+	SDE_ATRACE_END("oneplus_display_notify_fp_press");
+	return count;
+}
+
+ssize_t oneplus_display_notify_dim(struct device *dev,
+		struct device_attribute *attr,
+		const char *buf, size_t count)
+{
+	struct dsi_display *display = get_main_display();
+	struct drm_device *drm_dev;
+	struct drm_connector *dsi_connector;
+	struct drm_mode_config *mode_config;
+	struct drm_atomic_state *state;
+	struct drm_crtc_state *crtc_state;
+	struct drm_crtc *crtc;
+	int dim_status = 0, err;
+
+	if (!display || !display->drm_dev || !display->drm_conn ||
+			!display->panel)
+		return -EINVAL;
+
+	drm_dev = display->drm_dev;
+	dsi_connector = display->drm_conn;
+	mode_config = &drm_dev->mode_config;
+
+	SDE_ATRACE_BEGIN("oneplus_display_notify_dim");
+	err = sscanf(buf, "%du", &dim_status);
+	if (err < 0)
+		SDE_ERROR("oneplus_display_notify_dim sscanf failed\n");
+
+	SDE_DEBUG("notify dim %d\n", dim_status);
+	if (oneplus_panel_status == 0)
+		dim_status = 0;
+
+	if (display->panel->aod_status == 0 && (dim_status == 2)) {
+		if (dim_status == oneplus_dim_status) {
+			SDE_ATRACE_END("oneplus_display_notify_dim");
+			return count;
+		}
+
+		oneplus_dim_status = dim_status;
+		SDE_ATRACE_END("oneplus_display_notify_dim");
+		return count;
+
+	} else if (display->panel->aod_status == 1 && dim_status == 2) {
+		oneplus_onscreenfp_status = 1;
+		oneplus_aod_fod = 1;
+	} else if (display->panel->aod_status == 1 && dim_status == 0) {
+		oneplus_onscreenfp_status = 0;
+	} else if (display->panel->aod_status == 1 && dim_status == 5) {
+		oneplus_aod_dc = 1;
+	}
+
+	if (dim_status == 0)
+		oneplus_onscreenfp_status = 0;
+
+	if (dim_status == oneplus_dim_status)
+		return count;
+
+	oneplus_dim_status = dim_status;
+	oneplus_dimlayer_hbm_enable = oneplus_dim_status != 0;
+	if (oneplus_dim_status == 1 && HBM_flag) {
+		SDE_DEBUG("notify dim not commit\n");
+		return count;
+	}
+
+	drm_modeset_lock_all(drm_dev);
+	state = drm_atomic_state_alloc(drm_dev);
+	if (!state) {
+		drm_modeset_unlock_all(drm_dev);
+		return -ENOMEM;
+	}
+	state->acquire_ctx = mode_config->acquire_ctx;
+	crtc = dsi_connector->state->crtc;
+	crtc_state = drm_atomic_get_crtc_state(state, crtc);
+	if ((oneplus_dim_status != 0) && (oneplus_dim_status != 5)) {
+		err = drm_atomic_commit(state);
+		if (err < 0)
+			drm_atomic_state_clear(state);
+	}
+	drm_modeset_unlock_all(drm_dev);
+	SDE_ATRACE_END("oneplus_display_notify_dim");
+
+	return count;
+}
+EXPORT_SYMBOL(oneplus_display_notify_aod_hid);
+EXPORT_SYMBOL(oneplus_display_notify_fp_press);
+EXPORT_SYMBOL(oneplus_display_notify_dim);
+
+bool sde_crtc_get_dimlayer_mode(struct drm_crtc_state *crtc_state)
+{
+	struct sde_crtc_state *cstate;
+
+	if (!crtc_state)
+		return false;
+
+	cstate = to_sde_crtc_state(crtc_state);
+	return !!cstate->fingerprint_dim_layer;
+}
+
+bool sde_crtc_get_fingerprint_mode(struct drm_crtc_state *crtc_state)
+{
+	struct sde_crtc_state *cstate;
+
+	if (!crtc_state)
+		return false;
+
+	cstate = to_sde_crtc_state(crtc_state);
+	return cstate->fingerprint_mode;
+}
+
+bool sde_crtc_get_fingerprint_pressed(struct drm_crtc_state *crtc_state)
+{
+	struct sde_crtc_state *cstate;
+
+	if (!crtc_state)
+		return false;
+
+	cstate = to_sde_crtc_state(crtc_state);
+	return cstate->fingerprint_pressed;
+}
+
+static int sde_crtc_config_fingerprint_dim_layer(
+		struct drm_crtc_state *crtc_state, int stage)
+{
+	struct sde_crtc_state *cstate;
+	struct drm_display_mode *mode = &crtc_state->adjusted_mode;
+	struct sde_hw_dim_layer *fingerprint_dim_layer;
+	struct dsi_display *display = get_main_display();
+	struct sde_kms *kms;
+	int alpha;
+
+	if (!display || !display->panel)
+		return 0;
+
+	alpha = oneplus_get_panel_brightness_to_alpha();
+	if (display->panel->aod_status == 1 && oneplus_dim_status == 2)
+		alpha = 255;
+
+	kms = _sde_crtc_get_kms(crtc_state->crtc);
+	if (!kms || !kms->catalog) {
+		SDE_ERROR("invalid kms\n");
+		return -EINVAL;
+	}
+
+	cstate = to_sde_crtc_state(crtc_state);
+
+	if (cstate->num_dim_layers == SDE_MAX_DIM_LAYERS - 1) {
+		SDE_ERROR("failed to get available dim layer for custom\n");
+		return -EINVAL;
+	}
+
+	if (!alpha) {
+		cstate->fingerprint_dim_layer = NULL;
+		return 0;
+	}
+
+	if (!test_bit(SDE_FEATURE_BASE_LAYER, kms->catalog->features))
+		stage += SDE_STAGE_0;
+
+	if (stage >= kms->catalog->mixer[0].sblk->maxblendstages)
+		return -EINVAL;
+
+	fingerprint_dim_layer = &cstate->dim_layer[cstate->num_dim_layers];
+	fingerprint_dim_layer->flags = SDE_DRM_DIM_LAYER_INCLUSIVE;
+	fingerprint_dim_layer->stage = stage;
+	fingerprint_dim_layer->rect.x = 0;
+	fingerprint_dim_layer->rect.y = 0;
+	fingerprint_dim_layer->rect.w = mode->hdisplay;
+	fingerprint_dim_layer->rect.h = mode->vdisplay;
+	fingerprint_dim_layer->color_fill = (struct sde_mdss_color) {0, 0, 0, alpha};
+	cstate->fingerprint_dim_layer = fingerprint_dim_layer;
+
+	return 0;
+}
+
+static int sde_crtc_onscreenfinger_atomic_check(struct sde_crtc_state *cstate,
+		struct plane_state *pstates, int cnt)
+{
+	int fp_index = -1;
+	int fppressed_index = -1;
+	int aod_index = -1, aod_mode;
+	int fppressed_index_rt = -1;
+	int zpos = INT_MAX;
+	int mode = 0, i;
+	int fp_mode = oneplus_onscreenfp_status;
+	int dim_mode = oneplus_dim_status;
+	struct dsi_display *display = get_main_display();
+	int dim_backlight = 0;
+
+	if (!display || !display->panel)
+		return 0;
+
+	if (display->panel->aod_status == 1) {
+		if (oneplus_dim_status == 2 && oneplus_onscreenfp_status == 1) {
+			fp_mode = 1;
+		} else if (oneplus_dim_status == 2 &&
+				oneplus_onscreenfp_status == 0) {
+			fp_mode = 0;
+			dim_mode = 0;
+		}
+	}
+	if (oneplus_dim_status == 5 || aod_layer_hide == 1) {
+		oneplus_aod_hid = 1;
+		dim_mode = 0;
+	}
+	aod_mode = oneplus_aod_hid;
+
+	if (oneplus_dim_status == 5 && display->panel->aod_status == 0) {
+		dim_mode = 0;
+		oneplus_dim_status = 0;
+		oneplus_dimlayer_hbm_enable = false;
+	}
+
+	for (i = 0; i < cnt; i++) {
+		mode = sde_plane_check_fingerprint_layer(pstates[i].drm_pstate);
+		if (mode == 1)
+			fp_index = i;
+		if (mode == 2) {
+			fppressed_index = i;
+			fppressed_index_rt = i;
+		}
+		if (mode == 3)
+			aod_index = i;
+	}
+
+	display->panel->dim_status = (fp_index >= 0 && dim_mode != 0);
+
+	if (aod_index < 0) {
+		oneplus_aod_hid = 0;
+		aod_layer_hide = 0;
+	}
+
+	if (fppressed_index_rt < 0) {
+		oneplus_aod_fod = 0;
+		oneplus_aod_dc = 0;
+	}
+
+	if ((fp_index >= 0 && dim_mode != 0) ||
+	    (display->panel->aod_status == 1 && oneplus_aod_dc == 0)) {
+		op_dimlayer_bl = 0;
+	} else if (op_dimlayer_bl_enable && !op_dp_enable &&
+		   display->panel->bl_config.bl_level != 0 &&
+		   display->panel->bl_config.bl_level < op_dimlayer_bl_alpha) {
+		dim_backlight = 1;
+		op_dimlayer_bl = 1;
+	} else {
+		op_dimlayer_bl = 0;
+	}
+
+	if (oneplus_dimlayer_hbm_enable || oneplus_force_screenfp ||
+			dim_backlight == 1) {
+		if (fp_index >= 0 && fppressed_index >= 0 &&
+		    pstates[fp_index].stage >= pstates[fppressed_index].stage) {
+			SDE_ERROR("fp layer top of fppressed layer\n");
+			return -EINVAL;
+		}
+
+		if (fppressed_index >= 0) {
+			if (zpos > pstates[fppressed_index].stage)
+				zpos = pstates[fppressed_index].stage;
+			pstates[fppressed_index].stage++;
+		}
+
+		if (fp_index >= 0) {
+			if (zpos > pstates[fp_index].stage)
+				zpos = pstates[fp_index].stage;
+			pstates[fp_index].stage++;
+		}
+
+		for (i = 0; i < cnt; i++) {
+			if (i == fp_index || i == fppressed_index)
+				continue;
+			if (pstates[i].stage >= zpos)
+				pstates[i].stage++;
+		}
+
+		if (zpos == INT_MAX) {
+			zpos = 0;
+			for (i = 0; i < cnt; i++)
+				if (pstates[i].stage > zpos)
+					zpos = pstates[i].stage;
+			zpos++;
+		}
+
+		cstate->fingerprint_mode = oneplus_dimlayer_hbm_enable;
+
+		if (fp_index >= 0)
+			pstates[fp_index].sde_pstate->property_values
+					[PLANE_PROP_ALPHA].value = 0;
+
+		if (sde_crtc_config_fingerprint_dim_layer(&cstate->base, zpos))
+			return -EINVAL;
+
+		cstate->fingerprint_pressed = (fppressed_index >= 0);
+	} else {
+		cstate->fingerprint_dim_layer = NULL;
+		cstate->fingerprint_pressed = false;
+		cstate->fingerprint_mode = false;
+	}
+
+	if (fp_mode == 1 && !oneplus_dimlayer_hbm_enable) {
+		cstate->fingerprint_mode = true;
+		cstate->fingerprint_pressed = true;
+	}
+
+	/* keep the compiler from warning about the write-only aod_mode */
+	(void)aod_mode;
+
+	return 0;
+}
+
 static int _sde_crtc_atomic_check_pstates(struct drm_crtc *crtc,
 		struct drm_crtc_state *state,
 		struct plane_state *pstates,
@@ -5980,6 +6529,14 @@ static int _sde_crtc_atomic_check_pstates(struct drm_crtc *crtc,
 	/* get plane state for all drm planes associated with crtc state */
 	rc = _sde_crtc_check_get_pstates(crtc, state, mode, pstates,
 			plane, multirect_plane, &cnt);
+	if (rc)
+		return rc;
+
+	/*
+	 * OnePlus on-screen-fingerprint pass: marks the FOD dim layer and
+	 * adjusts stages before the generic zpos validation runs.
+	 */
+	rc = sde_crtc_onscreenfinger_atomic_check(cstate, pstates, cnt);
 	if (rc)
 		return rc;
 

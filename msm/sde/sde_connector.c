@@ -19,8 +19,18 @@
 #include "sde_crtc.h"
 #include "sde_rm.h"
 #include "sde_vm.h"
+#include "sde_trace.h"
 #include <drm/drm_probe_helper.h>
 #include <linux/version.h>
+
+/* OnePlus on-screen-fingerprint state shared with sde_crtc.c/dsi_panel.c */
+extern int oneplus_dim_status;
+extern bool HBM_flag;
+extern int aod_layer_hide;
+extern bool aod_real_flag;
+extern bool aod_complete;
+extern int op_dimlayer_bl;
+extern int op_dimlayer_bl_enabled;
 
 #define BL_NODE_NAME_SIZE 32
 #define HDR10_PLUS_VSIF_TYPE_CODE      0x81
@@ -858,6 +868,144 @@ static int _sde_connector_update_bl_scale(struct sde_connector *c_conn)
 	return rc;
 }
 
+/*
+ * OnePlus on-screen-fingerprint HBM/dim-layer backlight handoff.
+ *
+ * Ported from the SDM845 4.19 display tree (sde/sde_connector.c).  When the
+ * FOD state machine turns the dim-layer backlight flag on or off the panel
+ * backlight must be re-applied so the HBM command set and the backlight scale
+ * stay in the order the shipped HAL expects.
+ */
+int sde_connector_update_backlight(struct drm_connector *connector)
+{
+	struct sde_connector *c_conn;
+
+	if (op_dimlayer_bl != op_dimlayer_bl_enabled) {
+		c_conn = to_sde_connector(connector);
+		if (!c_conn) {
+			SDE_ERROR("Invalid params sde_connector null\n");
+			return -EINVAL;
+		}
+
+		op_dimlayer_bl_enabled = op_dimlayer_bl;
+		_sde_connector_update_bl_scale(c_conn);
+	}
+
+	return 0;
+}
+
+/*
+ * Apply the OnePlus HBM/AOD command sequence when the FOD state machine
+ * changed fingerprint_mode.  This is the 4.19 _sde_connector_update_hbm path;
+ * the command set selection (AOD-off-HBM-on, HBM-on-5, HBM-off-AOD-on) is the
+ * contract the fajita panel command tables and the shipped HAL rely on.
+ */
+static int _sde_connector_update_hbm(struct sde_connector *c_conn)
+{
+	struct drm_connector *connector;
+	struct dsi_display *dsi_display;
+	struct dsi_panel *panel;
+	bool fingerprint_mode;
+	int rc = 0;
+
+	if (!c_conn) {
+		SDE_ERROR("Invalid params sde_connector null\n");
+		return -EINVAL;
+	}
+
+	if (c_conn->connector_type != DRM_MODE_CONNECTOR_DSI)
+		return 0;
+
+	connector = &c_conn->base;
+
+	dsi_display = c_conn->display;
+	if (!dsi_display || !dsi_display->panel) {
+		SDE_ERROR("Invalid params(s) dsi_display %pK, panel %pK\n",
+			dsi_display,
+			((dsi_display) ? dsi_display->panel : NULL));
+		return -EINVAL;
+	}
+
+	if (!c_conn->encoder || !c_conn->encoder->crtc ||
+		!c_conn->encoder->crtc->state)
+		return 0;
+
+	panel = dsi_display->panel;
+
+	if (panel->aod_status == 1) {
+		fingerprint_mode = sde_crtc_get_fingerprint_mode(
+				c_conn->encoder->crtc->state);
+	} else {
+		if (!sde_crtc_get_fingerprint_mode(c_conn->encoder->crtc->state))
+			fingerprint_mode = false;
+		else if (oneplus_dim_status == 1)
+			fingerprint_mode = !!oneplus_dim_status;
+		else
+			fingerprint_mode = true;
+	}
+
+	if (fingerprint_mode == panel->is_hbm_enabled)
+		return 0;
+
+	panel->is_hbm_enabled = fingerprint_mode;
+
+	if (fingerprint_mode) {
+		HBM_flag = true;
+		SDE_ATRACE_BEGIN("set_hbm_on");
+		mutex_lock(&panel->panel_lock);
+		if (panel->aod_status == 1) {
+			SDE_DEBUG("Send DSI_CMD_AOD_OFF_HBM_ON_SETTING cmds\n");
+			rc = dsi_panel_tx_cmd_set_op(panel,
+					DSI_CMD_AOD_OFF_HBM_ON_SETTING);
+			aod_real_flag = true;
+		} else {
+			SDE_DEBUG("DSI_CMD_SET_HBM_ON_5\n");
+			rc = dsi_panel_tx_cmd_set_op(panel,
+					DSI_CMD_SET_HBM_ON_5);
+		}
+		mutex_unlock(&panel->panel_lock);
+		SDE_ATRACE_END("set_hbm_on");
+		if (rc) {
+			SDE_ERROR_CONN(c_conn,
+					"failed to send DSI_CMD_HBM_ON rc=%d\n",
+					rc);
+			return rc;
+		}
+	} else {
+		SDE_ATRACE_BEGIN("set_hbm_off");
+		HBM_flag = false;
+		mutex_lock(&panel->panel_lock);
+		if (panel->aod_status == 1) {
+			if (oneplus_dim_status == 5) {
+				rc = dsi_panel_tx_cmd_set_op(panel,
+						DSI_CMD_SET_HBM_OFF);
+				SDE_DEBUG("Send DSI_CMD_SET_HBM_OFF cmds\n");
+				aod_real_flag = true;
+				oneplus_dim_status = 0;
+				aod_layer_hide = 1;
+			} else {
+				rc = dsi_panel_tx_cmd_set_op(panel,
+					DSI_CMD_HBM_OFF_AOD_ON_SETTING);
+				SDE_DEBUG("Send DSI_CMD_HBM_OFF_AOD_ON_SETTING cmds\n");
+			}
+		} else {
+			rc = dsi_panel_tx_cmd_set_op(panel,
+					DSI_CMD_SET_HBM_OFF);
+		}
+		SDE_ATRACE_END("set_hbm_off");
+		mutex_unlock(&panel->panel_lock);
+		_sde_connector_update_bl_scale(c_conn);
+		if (rc) {
+			SDE_ERROR_CONN(c_conn,
+					"failed to send DSI_CMD_HBM_OFF rc=%d\n",
+					rc);
+			return rc;
+		}
+	}
+
+	return 0;
+}
+
 void sde_connector_set_colorspace(struct sde_connector *c_conn)
 {
 	int rc = 0;
@@ -1071,6 +1219,16 @@ int sde_connector_pre_kickoff(struct drm_connector *connector)
 	}
 
 	rc = _sde_connector_update_dirty_properties(connector, cspace_dirty);
+	if (rc) {
+		SDE_EVT32(connector->base.id, SDE_EVTLOG_ERROR);
+		goto end;
+	}
+
+	/*
+	 * OnePlus FOD: apply the HBM/AOD command sequence after the dirty
+	 * connector properties have been committed, before the panel kickoff.
+	 */
+	rc = _sde_connector_update_hbm(c_conn);
 	if (rc) {
 		SDE_EVT32(connector->base.id, SDE_EVTLOG_ERROR);
 		goto end;
@@ -2613,13 +2771,333 @@ static int sde_connector_init_debugfs(struct drm_connector *connector)
 }
 #endif /* CONFIG_DEBUG_FS */
 
+/*
+ * OnePlus on-screen-fingerprint connector attributes.
+ *
+ * Ported from the SDM845 4.19 drm_sysfs.c connector attribute group.  In the
+ * 5.15 split the generic DRM connector class lives in the kernel core and
+ * cannot call display-module symbols, so the display module creates these
+ * attributes on connector->kdev at late-register instead.
+ */
+extern int oneplus_force_screenfp;
+extern int oneplus_panel_alpha;
+extern int op_dimlayer_bl_enable;
+extern int op_dp_enable;
+extern int oneplus_auth_status;
+extern int oneplus_panel_status;
+
+/*
+ * The DRM connector sysfs device stores the drm_connector as its drvdata
+ * (drm_sysfs_connector_add).  The kernel no longer exposes the 4.19
+ * to_drm_connector()/to_dev_attr() shorthands, so define them locally for the
+ * OnePlus connector attributes.
+ */
+#define to_drm_connector(dev) ((struct drm_connector *)dev_get_drvdata(dev))
+#define to_dev_attr(_attr) container_of(_attr, struct device_attribute, attr)
+
+static ssize_t oneplus_display_get_dim_alpha(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", oneplus_get_panel_brightness_to_alpha());
+}
+
+static ssize_t oneplus_display_set_dim_alpha(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	int rc = kstrtoint(buf, 16, &oneplus_panel_alpha);
+
+	if (rc)
+		return rc;
+
+	return count;
+}
+
+static ssize_t oneplus_display_get_forcescreenfp(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct drm_connector *connector = to_drm_connector(dev);
+
+	oneplus_force_screenfp = dsi_display_get_fp_hbm_mode(connector);
+
+	return sysfs_emit(buf,
+			"OP_FP mode = %d\n"
+			"0--finger-hbm mode(off)\n"
+			"1--finger-hbm mode(600)\n",
+			oneplus_force_screenfp);
+}
+
+static ssize_t oneplus_display_set_forcescreenfp(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct drm_connector *connector = to_drm_connector(dev);
+	int rc = kstrtoint(buf, 10, &oneplus_force_screenfp);
+
+	if (rc)
+		return rc;
+
+	rc = dsi_display_set_fp_hbm_mode(connector, oneplus_force_screenfp);
+	if (rc) {
+		SDE_ERROR("set hbm mode(%d) fail\n", oneplus_force_screenfp);
+		return rc;
+	}
+
+	return count;
+}
+
+static ssize_t op_display_get_dimlayer_enable(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", op_dimlayer_bl_enable);
+}
+
+static ssize_t op_display_set_dimlayer_enable(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	int rc = kstrtoint(buf, 10, &op_dimlayer_bl_enable);
+
+	if (rc)
+		return rc;
+
+	return count;
+}
+
+static ssize_t op_display_get_dp_enable(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", op_dp_enable);
+}
+
+static ssize_t op_display_set_dp_enable(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	int rc = kstrtoint(buf, 10, &op_dp_enable);
+
+	if (rc)
+		return rc;
+
+	return count;
+}
+
+static ssize_t op_display_get_auth_status(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", oneplus_auth_status);
+}
+
+static ssize_t op_display_set_auth_status(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	int rc = kstrtoint(buf, 10, &oneplus_auth_status);
+
+	if (rc)
+		return rc;
+
+	return count;
+}
+
+static ssize_t op_display_get_power_status(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	return sysfs_emit(buf, "%d\n", oneplus_panel_status);
+}
+
+static ssize_t op_display_set_power_status(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	int rc = kstrtoint(buf, 10, &oneplus_panel_status);
+
+	if (rc)
+		return rc;
+
+	return count;
+}
+
+static ssize_t hbm_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct drm_connector *connector = to_drm_connector(dev);
+
+	return sysfs_emit(buf, "%d\n", dsi_display_get_hbm_mode(connector));
+}
+
+static ssize_t hbm_store(struct device *dev, struct device_attribute *attr,
+		const char *buf, size_t count)
+{
+	struct drm_connector *connector = to_drm_connector(dev);
+	int hbm_mode = 0, rc;
+
+	rc = kstrtoint(buf, 10, &hbm_mode);
+	if (rc)
+		return rc;
+
+	rc = dsi_display_set_hbm_mode(connector, hbm_mode);
+	if (rc) {
+		SDE_ERROR("set hbm mode(%d) fail\n", hbm_mode);
+		return rc;
+	}
+
+	return count;
+}
+
+static ssize_t op_friginer_print_hbm_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct drm_connector *connector = to_drm_connector(dev);
+	int op_hbm_mode = dsi_display_get_fp_hbm_mode(connector);
+
+	return sysfs_emit(buf,
+			"OP_FP mode = %d\n"
+			"0--finger-hbm mode(off)\n"
+			"1--finger-hbm mode(600)\n",
+			op_hbm_mode);
+}
+
+static ssize_t op_friginer_print_hbm_store(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count)
+{
+	struct drm_connector *connector = to_drm_connector(dev);
+	int op_hbm_mode = 0, rc;
+
+	rc = kstrtoint(buf, 10, &op_hbm_mode);
+	if (rc)
+		return rc;
+
+	rc = dsi_display_set_fp_hbm_mode(connector, op_hbm_mode);
+	if (rc) {
+		SDE_ERROR("set hbm mode(%d) fail\n", op_hbm_mode);
+		return rc;
+	}
+
+	return count;
+}
+
+static ssize_t aod_show(struct device *dev,
+		struct device_attribute *attr, char *buf)
+{
+	struct drm_connector *connector = to_drm_connector(dev);
+
+	return sysfs_emit(buf, "%d\n", dsi_display_get_aod_mode(connector));
+}
+
+static ssize_t aod_store(struct device *dev, struct device_attribute *attr,
+		const char *buf, size_t count)
+{
+	struct drm_connector *connector = to_drm_connector(dev);
+	int aod_mode = 0, rc;
+
+	rc = kstrtoint(buf, 10, &aod_mode);
+	if (rc)
+		return rc;
+
+	rc = dsi_display_set_aod_mode(connector, aod_mode);
+	if (rc) {
+		SDE_ERROR("set AOD mode(%d) fail\n", aod_mode);
+		return rc;
+	}
+
+	return count;
+}
+
+static DEVICE_ATTR_RW(hbm);
+static DEVICE_ATTR_RW(aod);
+static DEVICE_ATTR_RW(op_friginer_print_hbm);
+static DEVICE_ATTR(force_screenfp, 0644,
+		oneplus_display_get_forcescreenfp,
+		oneplus_display_set_forcescreenfp);
+static DEVICE_ATTR(notify_fppress, 0200, NULL,
+		oneplus_display_notify_fp_press);
+static DEVICE_ATTR(dim_alpha, 0644,
+		oneplus_display_get_dim_alpha,
+		oneplus_display_set_dim_alpha);
+static DEVICE_ATTR(notify_dim, 0200, NULL, oneplus_display_notify_dim);
+static DEVICE_ATTR(notify_aod, 0200, NULL, oneplus_display_notify_aod_hid);
+static DEVICE_ATTR(auth_status, 0644,
+		op_display_get_auth_status, op_display_set_auth_status);
+static DEVICE_ATTR(power_status, 0644,
+		op_display_get_power_status, op_display_set_power_status);
+static DEVICE_ATTR(dimlayer_bl_en, 0644,
+		op_display_get_dimlayer_enable,
+		op_display_set_dimlayer_enable);
+static DEVICE_ATTR(dp_en, 0644,
+		op_display_get_dp_enable, op_display_set_dp_enable);
+
+static struct attribute *sde_connector_fod_attrs[] = {
+	&dev_attr_hbm.attr,
+	&dev_attr_aod.attr,
+	&dev_attr_op_friginer_print_hbm.attr,
+	&dev_attr_force_screenfp.attr,
+	&dev_attr_notify_fppress.attr,
+	&dev_attr_dim_alpha.attr,
+	&dev_attr_notify_dim.attr,
+	&dev_attr_notify_aod.attr,
+	&dev_attr_auth_status.attr,
+	&dev_attr_power_status.attr,
+	&dev_attr_dimlayer_bl_en.attr,
+	&dev_attr_dp_en.attr,
+	NULL,
+};
+
+static int sde_connector_create_fod_sysfs(struct drm_connector *connector)
+{
+	struct sde_connector *c_conn;
+	int i, rc;
+
+	if (!connector || !connector->kdev)
+		return 0;
+
+	c_conn = to_sde_connector(connector);
+	if (c_conn->connector_type != DRM_MODE_CONNECTOR_DSI)
+		return 0;
+
+	for (i = 0; sde_connector_fod_attrs[i]; i++) {
+		rc = device_create_file(connector->kdev,
+				to_dev_attr(sde_connector_fod_attrs[i]));
+		if (rc) {
+			SDE_ERROR("failed to create %s, rc=%d\n",
+					sde_connector_fod_attrs[i]->name, rc);
+			while (--i >= 0)
+				device_remove_file(connector->kdev,
+					to_dev_attr(sde_connector_fod_attrs[i]));
+			return rc;
+		}
+	}
+
+	return 0;
+}
+
+static void sde_connector_remove_fod_sysfs(struct drm_connector *connector)
+{
+	struct sde_connector *c_conn;
+	int i;
+
+	if (!connector || !connector->kdev)
+		return;
+
+	c_conn = to_sde_connector(connector);
+	if (c_conn->connector_type != DRM_MODE_CONNECTOR_DSI)
+		return;
+
+	for (i = 0; sde_connector_fod_attrs[i]; i++)
+		device_remove_file(connector->kdev,
+				to_dev_attr(sde_connector_fod_attrs[i]));
+}
+
 static int sde_connector_late_register(struct drm_connector *connector)
 {
-	return sde_connector_init_debugfs(connector);
+	int rc;
+
+	rc = sde_connector_init_debugfs(connector);
+	if (rc)
+		return rc;
+
+	rc = sde_connector_create_fod_sysfs(connector);
+
+	return rc;
 }
 
 static void sde_connector_early_unregister(struct drm_connector *connector)
 {
+	sde_connector_remove_fod_sysfs(connector);
 	/* debugfs under connector->debugfs are deleted by drm_debugfs */
 }
 

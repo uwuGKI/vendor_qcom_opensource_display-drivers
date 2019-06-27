@@ -19,6 +19,7 @@
 #include <drm/drm_panel.h>
 #include <drm/drm_vblank.h>
 #include <linux/version.h>
+#include <linux/msm_drm_notify.h>
 
 #include "msm_drv.h"
 #include "msm_gem.h"
@@ -27,6 +28,14 @@
 #include <drm/drm_atomic_uapi.h>
 
 #define MULTIPLE_CONN_DETECTED(x) (x > 1)
+
+/*
+ * CRTC index of the connector being blanked/unblanked.  The DSI display
+ * driver reports this index for its own panel events; the 4.19 OnePlus tree
+ * shared the value through this global.  It is exported through dsi_display.h
+ * for the display driver's event path.
+ */
+int connector_state_crtc_index;
 
 struct msm_commit {
 	struct drm_device *dev;
@@ -193,7 +202,8 @@ msm_disable_outputs(struct drm_device *dev, struct drm_atomic_state *old_state)
 	struct drm_connector_state *old_conn_state;
 	struct drm_crtc *crtc;
 	struct drm_crtc_state *old_crtc_state;
-	int i;
+	struct msm_drm_notifier notifier_data;
+	int i, blank;
 
 	SDE_ATRACE_BEGIN("msm_disable");
 	for_each_old_connector_in_state(old_state, connector,
@@ -234,6 +244,18 @@ msm_disable_outputs(struct drm_device *dev, struct drm_atomic_state *old_state)
 				 encoder->base.id, encoder->name);
 
 		/*
+		 * OnePlus display events: report the blank to the notifier
+		 * chain before and after the encoder is disabled, matching the
+		 * 4.19 techpack/display/msm/msm_atomic.c behaviour.
+		 */
+		blank = MSM_DRM_BLANK_POWERDOWN;
+		notifier_data.data = &blank;
+		notifier_data.id = drm_crtc_index(old_conn_state->crtc);
+		connector_state_crtc_index = notifier_data.id;
+		msm_drm_notifier_call_chain(MSM_DRM_EARLY_EVENT_BLANK,
+				&notifier_data);
+
+		/*
 		 * Each encoder has at most one connector (since we always steal
 		 * it away), so we won't call disable hooks twice.
 		 */
@@ -249,6 +271,9 @@ msm_disable_outputs(struct drm_device *dev, struct drm_atomic_state *old_state)
 			funcs->dpms(encoder, DRM_MODE_DPMS_OFF);
 
 		drm_bridge_chain_post_disable(bridge);
+
+		msm_drm_notifier_call_chain(MSM_DRM_EVENT_BLANK,
+				&notifier_data);
 	}
 
 	for_each_old_crtc_in_state(old_state, crtc, old_crtc_state, i) {
@@ -401,10 +426,11 @@ static void msm_atomic_helper_commit_modeset_enables(struct drm_device *dev,
 	struct drm_crtc_state *new_crtc_state;
 	struct drm_connector *connector;
 	struct drm_connector_state *new_conn_state;
+	struct msm_drm_notifier notifier_data;
 	struct msm_drm_private *priv = dev->dev_private;
 	struct msm_kms *kms = priv->kms;
 	int bridge_enable_count = 0;
-	int i;
+	int i, blank;
 
 	SDE_ATRACE_BEGIN("msm_enable");
 	for_each_oldnew_crtc_in_state(old_state, crtc, old_crtc_state,
@@ -479,6 +505,17 @@ static void msm_atomic_helper_commit_modeset_enables(struct drm_device *dev,
 		DRM_DEBUG_ATOMIC("enabling [ENCODER:%d:%s]\n",
 				 encoder->base.id, encoder->name);
 
+		/* OnePlus display events: report the unblank before enable. */
+		if (connector->state->crtc->state->active_changed) {
+			blank = MSM_DRM_BLANK_UNBLANK;
+			notifier_data.data = &blank;
+			notifier_data.id = connector->state->crtc->index;
+			connector_state_crtc_index = notifier_data.id;
+			DRM_DEBUG_ATOMIC("Notify early unblank\n");
+			msm_drm_notifier_call_chain(MSM_DRM_EARLY_EVENT_BLANK,
+					&notifier_data);
+		}
+
 		/*
 		 * Each encoder has at most one connector (since we always steal
 		 * it away), so we won't call enable hooks twice.
@@ -530,6 +567,16 @@ static void msm_atomic_helper_commit_modeset_enables(struct drm_device *dev,
 
 		bridge = drm_bridge_chain_get_first_bridge(encoder);
 		drm_bridge_chain_enable(bridge);
+
+		/* OnePlus display events: report the unblank. */
+		if (connector->state->crtc->state->active_changed) {
+			blank = MSM_DRM_BLANK_UNBLANK;
+			notifier_data.data = &blank;
+			notifier_data.id = connector->state->crtc->index;
+			connector_state_crtc_index = notifier_data.id;
+			msm_drm_notifier_call_chain(MSM_DRM_EVENT_BLANK,
+					&notifier_data);
+		}
 	}
 	SDE_ATRACE_END("msm_enable");
 }
@@ -900,4 +947,7 @@ void msm_atomic_commit_tail(struct drm_atomic_state *state)
 	drm_atomic_helper_commit_hw_done(state);
 
 	drm_atomic_helper_cleanup_planes(dev, state);
+
+	/* OnePlus FOD: record when the commit completed. */
+	priv->commit_end_time = ktime_get();
 }

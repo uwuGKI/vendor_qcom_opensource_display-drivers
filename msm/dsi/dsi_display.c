@@ -47,6 +47,15 @@ static struct dsi_display_boot_param boot_displays[MAX_DSI_ACTIVE_DISPLAY] = {
 	{.boot_param = dsi_display_secondary},
 };
 
+/*
+ * OnePlus on-screen-fingerprint userspace locates the primary display
+ * through this pointer (4.19 techpack/display/msm/dsi/dsi_display.c).  The
+ * 5.15 driver keeps its displays in boot_displays[]; record the primary one
+ * here when its modes are built so the FOD connector code and the display
+ * sysfs nodes can find it.
+ */
+static struct dsi_display *primary_display;
+
 static void dsi_display_panel_id_notification(struct dsi_display *display);
 
 static const struct of_device_id dsi_display_dt_match[] = {
@@ -7363,6 +7372,7 @@ int dsi_display_get_modes(struct dsi_display *display,
 
 exit:
 	*out_modes = display->modes;
+	primary_display = display;
 	rc = 0;
 
 error:
@@ -9165,6 +9175,201 @@ int dsi_display_unprepare(struct dsi_display *display)
 
 	SDE_EVT32(SDE_EVTLOG_FUNC_EXIT);
 	return rc;
+}
+
+struct dsi_display *get_main_display(void)
+{
+	return primary_display;
+}
+EXPORT_SYMBOL(get_main_display);
+
+static struct dsi_display *dsi_display_from_connector(struct drm_connector *connector)
+{
+	struct drm_bridge *bridge;
+	struct dsi_bridge *c_bridge;
+
+	if (!connector || !connector->encoder)
+		return NULL;
+
+	bridge = drm_bridge_chain_get_first_bridge(connector->encoder);
+	if (!bridge)
+		return NULL;
+
+	c_bridge = container_of(bridge, struct dsi_bridge, base);
+
+	return c_bridge->display;
+}
+
+int dsi_display_set_hbm_mode(struct drm_connector *connector, int level)
+{
+	struct dsi_display *display = dsi_display_from_connector(connector);
+	struct dsi_panel *panel;
+	int rc = 0;
+
+	if (!display || !display->panel)
+		return -EINVAL;
+
+	/* OnePlus userspace treats 7 the same as 0 */
+	if (level == 7)
+		level = 0;
+
+	panel = display->panel;
+
+	mutex_lock(&display->display_lock);
+
+	panel->hbm_mode = level;
+	if (!dsi_panel_initialized(panel))
+		goto error;
+
+	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_ON);
+	if (rc) {
+		DSI_ERR("[%s] failed to enable DSI core clocks, rc=%d\n",
+				display->name, rc);
+		goto error;
+	}
+
+	rc = dsi_panel_apply_hbm_mode(panel);
+	if (rc)
+		DSI_ERR("unable to set hbm mode, rc=%d\n", rc);
+
+	if (level == 0)
+		dsi_panel_update_backlight(panel, panel->hbm_backlight);
+
+	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_OFF);
+	if (rc) {
+		DSI_ERR("[%s] failed to disable DSI core clocks, rc=%d\n",
+				display->name, rc);
+		goto error;
+	}
+error:
+	mutex_unlock(&display->display_lock);
+	return rc;
+}
+
+int dsi_display_get_hbm_mode(struct drm_connector *connector)
+{
+	struct dsi_display *display = dsi_display_from_connector(connector);
+
+	if (!display || !display->panel)
+		return 0;
+
+	return display->panel->hbm_mode;
+}
+
+int dsi_display_set_fp_hbm_mode(struct drm_connector *connector, int level)
+{
+	struct dsi_display *display = dsi_display_from_connector(connector);
+	struct dsi_panel *panel;
+	int rc = 0;
+
+	if (!display || !display->panel)
+		return -EINVAL;
+
+	panel = display->panel;
+
+	mutex_lock(&display->display_lock);
+
+	panel->hbm_mode = level > 0 ? 5 : 0;
+	panel->op_force_screenfp = level;
+
+	if (!dsi_panel_initialized(panel))
+		goto error;
+
+	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_ON);
+	if (rc) {
+		DSI_ERR("[%s] failed to enable DSI core clocks, rc=%d\n",
+				display->name, rc);
+		goto error;
+	}
+
+	rc = dsi_panel_apply_hbm_mode(panel);
+	if (rc)
+		DSI_ERR("unable to set hbm mode, rc=%d\n", rc);
+
+	if (level == 0)
+		dsi_panel_update_backlight(panel, panel->hbm_backlight);
+
+	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_OFF);
+	if (rc) {
+		DSI_ERR("[%s] failed to disable DSI core clocks, rc=%d\n",
+				display->name, rc);
+		goto error;
+	}
+error:
+	mutex_unlock(&display->display_lock);
+	return rc;
+}
+
+int dsi_display_get_fp_hbm_mode(struct drm_connector *connector)
+{
+	struct dsi_display *display = dsi_display_from_connector(connector);
+
+	if (!display || !display->panel)
+		return 0;
+
+	return display->panel->op_force_screenfp;
+}
+
+int dsi_display_set_aod_mode(struct drm_connector *connector, int level)
+{
+	struct dsi_display *display = dsi_display_from_connector(connector);
+	struct dsi_panel *panel;
+	int rc = 0;
+
+	if (!display || !display->panel)
+		return -EINVAL;
+
+	panel = display->panel;
+	panel->aod_mode = level;
+	if (strcmp(panel->name, "samsung s6e3fc2x01 cmd mode dsi panel") != 0) {
+		/*
+		 * The AOD command sets only exist on the Samsung panel; other
+		 * panels keep the legacy 4.19 behaviour of ignoring the node.
+		 */
+		panel->aod_mode = 0;
+		return 0;
+	}
+
+	mutex_lock(&display->display_lock);
+	if (!dsi_panel_initialized(panel))
+		goto error;
+
+	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_ON);
+	if (rc) {
+		DSI_ERR("[%s] failed to enable DSI core clocks, rc=%d\n",
+				display->name, rc);
+		goto error;
+	}
+
+	rc = dsi_panel_set_aod_mode(panel, level);
+	if (rc)
+		DSI_ERR("unable to set aod mode, rc=%d\n", rc);
+
+	rc = dsi_display_clk_ctrl(display->dsi_clk_handle,
+			DSI_CORE_CLK, DSI_CLK_OFF);
+	if (rc) {
+		DSI_ERR("[%s] failed to disable DSI core clocks, rc=%d\n",
+				display->name, rc);
+		goto error;
+	}
+error:
+	mutex_unlock(&display->display_lock);
+	return rc;
+}
+
+int dsi_display_get_aod_mode(struct drm_connector *connector)
+{
+	struct dsi_display *display = dsi_display_from_connector(connector);
+
+	if (!display || !display->panel)
+		return 0;
+
+	return display->panel->aod_mode;
 }
 
 void __init dsi_display_register(void)

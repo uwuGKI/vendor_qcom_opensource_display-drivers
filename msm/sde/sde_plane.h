@@ -431,4 +431,15 @@ void sde_plane_dump_input_fence(struct drm_plane *plane);
  * Returns: true if the input sw fence is signaled, otherwise false.
  */
 bool sde_plane_is_sw_fence_signaled(struct drm_plane *plane);
+
+/**
+ * sde_plane_check_fingerprint_layer - read the OnePlus FOD plane marker
+ * @drm_state: plane state supplied by the atomic check
+ *
+ * Returns the PLANE_CUST value the OnePlus userspace set on the plane:
+ * 0 for an ordinary layer, 1 for the fingerprint layer, 2 for the pressed
+ * fingerprint layer and 3 for the AOD layer.  This is the 4.19 OnePlus
+ * contract used by the display FOD state machine.
+ */
+int sde_plane_check_fingerprint_layer(const struct drm_plane_state *drm_state);
 #endif /* _SDE_PLANE_H_ */

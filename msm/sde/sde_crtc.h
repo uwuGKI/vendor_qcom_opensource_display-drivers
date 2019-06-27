@@ -551,6 +551,11 @@ struct sde_crtc_state {
 	uint32_t cwb_enc_mask;
 	uint32_t cached_cwb_enc_mask;
 	struct sde_hw_dim_layer dim_layer[SDE_MAX_DIM_LAYERS];
+
+	/* OnePlus on-screen-fingerprint (FOD) state, 4.19 ABI */
+	bool fingerprint_mode;
+	bool fingerprint_pressed;
+	struct sde_hw_dim_layer *fingerprint_dim_layer;
 	uint32_t num_ds;
 	uint32_t num_ds_enabled;
 	struct sde_hw_ds_cfg ds_cfg[SDE_MAX_DS_COUNT];
@@ -792,6 +797,44 @@ enum sde_intf_mode sde_crtc_get_intf_mode(struct drm_crtc *crtc,
  * @crtc: Pointert to crtc
  */
 u32 sde_crtc_get_fps_mode(struct drm_crtc *crtc);
+
+/*
+ * OnePlus on-screen-fingerprint sysfs notification handlers (port of the
+ * 4.19 drm_sysfs.c connector attributes).  Exported to the display module's
+ * sde_connector.c, which creates the device attributes at connector
+ * late-register because the generic kernel drm_sysfs code cannot call into
+ * this module.
+ */
+ssize_t oneplus_display_notify_aod_hid(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count);
+ssize_t oneplus_display_notify_fp_press(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count);
+ssize_t oneplus_display_notify_dim(struct device *dev,
+		struct device_attribute *attr, const char *buf, size_t count);
+
+/**
+ * sde_crtc_get_dimlayer_mode - whether the OnePlus FOD dim layer is active
+ * @crtc_state: Pointer to drm crtc state object
+ */
+bool sde_crtc_get_dimlayer_mode(struct drm_crtc_state *crtc_state);
+
+/**
+ * sde_crtc_get_fingerprint_mode - whether the panel HBM/FOD mode is active
+ * @crtc_state: Pointer to drm crtc state object
+ */
+bool sde_crtc_get_fingerprint_mode(struct drm_crtc_state *crtc_state);
+
+/**
+ * sde_crtc_get_fingerprint_pressed - whether the pressed FOD layer is staged
+ * @crtc_state: Pointer to drm crtc state object
+ */
+bool sde_crtc_get_fingerprint_pressed(struct drm_crtc_state *crtc_state);
+
+/**
+ * oneplus_get_panel_brightness_to_alpha - dim-layer alpha for the current
+ *     panel backlight level (OnePlus FOD contract)
+ */
+int oneplus_get_panel_brightness_to_alpha(void);
 
 /**
  * sde_crtc_get_dfps_maxfps - get DFPS max fps of the given crtc
