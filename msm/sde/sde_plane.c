@@ -4369,8 +4369,10 @@ static int sde_plane_atomic_set_property(struct drm_plane *plane,
 			ret = msm_property_atomic_set(&psde->property_info,
 					&pstate->property_state,
 					fod_property, fod_val);
-			if (ret)
+			if (ret) {
 				SDE_ERROR("failed to set fod prop\n");
+				return ret;
+			}
 		}
 		ret = msm_property_atomic_set(&psde->property_info,
 				&pstate->property_state, property, val);
