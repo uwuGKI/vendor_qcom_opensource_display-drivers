@@ -4993,6 +4993,11 @@ int dsi_panel_post_switch(struct dsi_panel *panel)
 	return rc;
 }
 
+extern bool oneplus_dimlayer_hbm_enable;
+extern bool backup_dimlayer_hbm;
+extern int oneplus_dim_status;
+extern int backup_dim_status;
+
 int dsi_panel_enable(struct dsi_panel *panel)
 {
 	int rc = 0;
@@ -5027,6 +5032,8 @@ int dsi_panel_enable(struct dsi_panel *panel)
 		}
 	}
 	panel->panel_initialized = true;
+	oneplus_dimlayer_hbm_enable = backup_dimlayer_hbm;
+	oneplus_dim_status = backup_dim_status;
 
 error:
 	mutex_unlock(&panel->panel_lock);
@@ -5118,6 +5125,8 @@ int dsi_panel_disable(struct dsi_panel *panel)
 			rc = 0;
 		}
 	}
+	oneplus_dimlayer_hbm_enable = false;
+	oneplus_dim_status = 0;
 	panel->panel_initialized = false;
 	panel->power_mode = SDE_MODE_DPMS_OFF;
 

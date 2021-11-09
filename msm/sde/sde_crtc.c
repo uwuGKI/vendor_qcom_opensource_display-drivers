@@ -6028,6 +6028,8 @@ static int _sde_crtc_check_zpos(struct drm_crtc_state *state,
 bool oneplus_dimlayer_hbm_enable;
 int oneplus_onscreenfp_status;
 int oneplus_dim_status;
+int backup_dim_status;
+bool backup_dimlayer_hbm;
 int oneplus_aod_hid;
 int oneplus_onscreenaod_hid;
 int oneplus_aod_fod;
@@ -6284,6 +6286,8 @@ ssize_t oneplus_display_notify_dim(struct device *dev,
 
 	oneplus_dim_status = dim_status;
 	oneplus_dimlayer_hbm_enable = oneplus_dim_status != 0;
+	backup_dimlayer_hbm = oneplus_dimlayer_hbm_enable;
+	backup_dim_status = oneplus_dim_status;
 	if (oneplus_dim_status == 1 && HBM_flag) {
 		SDE_DEBUG("notify dim not commit\n");
 		return count;
