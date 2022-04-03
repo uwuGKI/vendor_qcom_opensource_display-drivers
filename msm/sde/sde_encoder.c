@@ -3187,6 +3187,8 @@ static void _sde_encoder_setup_dither(struct sde_encoder_phys *phys)
 {
 	struct sde_kms *sde_kms;
 	void *dither_cfg = NULL;
+	struct drm_msm_dither dimlayer_dither;
+	bool dimlayer_mode = false, dimlayer_programmed = false;
 	int ret = 0, i = 0;
 	size_t len = 0;
 	enum sde_rm_topology_name topology;
@@ -3214,6 +3216,9 @@ static void _sde_encoder_setup_dither(struct sde_encoder_phys *phys)
 	drm_enc = phys->parent;
 	sde_enc = to_sde_encoder_virt(drm_enc);
 	dsc = &sde_enc->mode_info.comp_info.dsc_info;
+	if (phys->connector->connector_type == DRM_MODE_CONNECTOR_DSI &&
+			drm_enc->crtc)
+		dimlayer_mode = sde_crtc_get_dimlayer_mode(drm_enc->crtc->state);
 
 	bpc = dsc->config.bits_per_component;
 	bpp = dsc->config.bits_per_pixel;
@@ -3224,8 +3229,10 @@ static void _sde_encoder_setup_dither(struct sde_encoder_phys *phys)
 		num_lm = sde_rm_topology_get_num_lm(&sde_kms->rm, topology);
 		for (i = 0; i < num_lm; i++) {
 			hw_pp = sde_enc->hw_pp[i];
-			phys->hw_pp->ops.setup_dither(hw_pp, NULL, 0);
+			if (phys->hw_pp->ops.setup_dither(hw_pp, NULL, 0))
+				return;
 		}
+		phys->dimlayer_dither_enabled = false;
 		return;
 	}
 
@@ -3233,16 +3240,34 @@ static void _sde_encoder_setup_dither(struct sde_encoder_phys *phys)
 			phys->connector->state, &dither_cfg,
 			&len, sde_enc->idle_pc_restore);
 
+	/* A dim-layer transition can change dither without a dirty blob. */
+	if (ret == -ENODATA &&
+			dimlayer_mode != phys->dimlayer_dither_enabled)
+		ret = sde_connector_get_dither_cfg(phys->connector,
+				phys->connector->state, &dither_cfg, &len, true);
+
 	/* skip reg writes when return values are invalid or no data */
-	if (ret && ret == -ENODATA)
+	if (ret)
 		return;
+
+	if (dimlayer_mode && dither_cfg && len == sizeof(dimlayer_dither)) {
+		memcpy(&dimlayer_dither, dither_cfg, len);
+		dimlayer_dither.c0_bitdepth = 6;
+		dimlayer_dither.c1_bitdepth = 6;
+		dimlayer_dither.c2_bitdepth = 6;
+		dimlayer_dither.c3_bitdepth = 6;
+		dimlayer_dither.temporal_en = 1;
+		dither_cfg = &dimlayer_dither;
+		dimlayer_programmed = true;
+	}
 
 	num_lm = sde_rm_topology_get_num_lm(&sde_kms->rm, topology);
 	for (i = 0; i < num_lm; i++) {
 		hw_pp = sde_enc->hw_pp[i];
-		phys->hw_pp->ops.setup_dither(hw_pp,
-				dither_cfg, len);
+		if (phys->hw_pp->ops.setup_dither(hw_pp, dither_cfg, len))
+			return;
 	}
+	phys->dimlayer_dither_enabled = dimlayer_programmed;
 }
 
 void sde_encoder_virt_restore(struct drm_encoder *drm_enc)

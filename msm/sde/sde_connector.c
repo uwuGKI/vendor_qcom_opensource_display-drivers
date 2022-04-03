@@ -1237,6 +1237,11 @@ int sde_connector_pre_kickoff(struct drm_connector *connector)
 		cspace_dirty = true;
 	}
 
+	/* The encoder has acquired resources and selected its master connector. */
+	rc = sde_connector_update_backlight(connector);
+	if (rc)
+		goto end;
+
 	rc = _sde_connector_update_dirty_properties(connector, cspace_dirty);
 	if (rc) {
 		SDE_EVT32(connector->base.id, SDE_EVTLOG_ERROR);

@@ -707,6 +707,9 @@ static int dsi_panel_wled_register(struct dsi_panel *panel,
 	return 0;
 }
 
+extern int op_dimlayer_bl_alpha;
+extern int op_dimlayer_bl_enabled;
+
 int dsi_panel_update_backlight(struct dsi_panel *panel,
 	u32 bl_lvl)
 {
@@ -724,6 +727,10 @@ int dsi_panel_update_backlight(struct dsi_panel *panel,
 		mode_flags = dsi->mode_flags;
 		dsi->mode_flags |= MIPI_DSI_MODE_LPM;
 	}
+
+	/* Keep a zero-brightness request off while DC dimming is active. */
+	if (bl_lvl && op_dimlayer_bl_enabled)
+		bl_lvl = op_dimlayer_bl_alpha;
 
 	if (panel->bl_config.bl_inverted_dbv)
 		bl_lvl = (((bl_lvl & 0xff) << 8) | (bl_lvl >> 8));
