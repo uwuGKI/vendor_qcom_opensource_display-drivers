@@ -456,9 +456,9 @@ static void sde_encoder_phys_cmd_cont_splash_mode_set(
 	}
 
 	phys_enc->cached_mode = *adj_mode;
-#ifndef CONFIG_ARCH_SDM845
-	phys_enc->enable_state = SDE_ENC_ENABLED;
-#endif
+	/* SDM845 still needs the first enable to configure the command path. */
+	if (!IS_SDM845_TARGET(phys_enc->sde_kms->catalog->hw_rev))
+		phys_enc->enable_state = SDE_ENC_ENABLED;
 
 	if (!phys_enc->hw_ctl || !phys_enc->hw_pp) {
 		SDE_DEBUG("invalid ctl:%d pp:%d\n",
