@@ -395,7 +395,7 @@ static int sde_power_icc_get(struct platform_device *pdev,
 
 	*path = of_icc_get(&pdev->dev, bus_name);
 	if (IS_ERR_OR_NULL(*path)) {
-		rc = PTR_ERR(*path);
+		rc = PTR_ERR(*path) ?: -ENODEV;
 		pr_err("bus %s parsing failed, rc:%d\n", bus_name, rc);
 		*path = NULL;
 		return rc;
@@ -459,19 +459,16 @@ static int sde_power_mnoc_bus_parse(struct platform_device *pdev,
 
 	for (i = 0; i < DATA_BUS_PATH_MAX; ++i) {
 		snprintf(bus_name, sizeof(bus_name), "%s%d", name, i);
-		rc = sde_power_icc_get(pdev, bus_name, &pdbus->data_bus_hdl[i],
+		/* Keep optional numbered paths dense for voting and cleanup. */
+		rc = sde_power_icc_get(pdev, bus_name,
+				&pdbus->data_bus_hdl[pdbus->data_paths_cnt],
 				&pdbus->data_paths_cnt);
 		if (rc)
-			break;
+			return rc;
 	}
 
-	/* at least one databus path is required */
-	if (!pdbus->data_paths_cnt) {
+	if (!pdbus->data_paths_cnt)
 		pr_info("mnoc interconnect path(s) not defined, rc: %d\n", rc);
-	} else if (rc) {
-		pr_info("ignoring error %d for non-primary data path\n", rc);
-		rc = 0;
-	}
 
 	return rc;
 }
