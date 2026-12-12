@@ -715,7 +715,17 @@ static void dsi_display_set_cmd_tx_ctrl_flags(struct dsi_display *display,
 		flags = DSI_CTRL_CMD_FETCH_MEMORY;
 		if (ctrl->ctrl->secure_mode) {
 			flags &= ~DSI_CTRL_CMD_FETCH_MEMORY;
-			flags &= ~DSI_CTRL_CMD_FETCH_MEMORY;
+			flags |= DSI_CTRL_CMD_FIFO_STORE;
+		} else if (of_machine_is_compatible("oneplus,fajita") &&
+			   ctrl->ctrl->version == DSI_CTRL_VERSION_2_2 &&
+			   display->ctrl_count == 1 &&
+			   ctrl->ctrl->hw.ops.kickoff_fifo_command &&
+			   !ctrl->ctrl->cmd_len && !msg->rx_len &&
+			   !(cmd->ctrl_flags & DSI_CTRL_CMD_READ) &&
+			   !(msg->flags & MIPI_DSI_MSG_BATCH_COMMAND) &&
+			   msg->tx_len <= DSI_CTRL_MAX_CMD_FIFO_STORE_SIZE - 4) {
+			/* Keep grouped packets and BTA reads on the memory path. */
+			flags = DSI_CTRL_CMD_FIFO_STORE;
 		} else if (msg->tx_len > DSI_EMBEDDED_MODE_DMA_MAX_SIZE_BYTES) {
 			flags |= DSI_CTRL_CMD_NON_EMBEDDED_MODE;
 		}

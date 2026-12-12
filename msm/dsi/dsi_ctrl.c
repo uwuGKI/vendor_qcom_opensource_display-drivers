@@ -16,6 +16,7 @@
 #include "msm_mmu.h"
 #include "dsi_ctrl.h"
 #include "dsi_ctrl_hw.h"
+#include "dsi_ctrl_reg.h"
 #include "dsi_clk.h"
 #include "dsi_pwr.h"
 #include "dsi_catalog.h"
@@ -388,7 +389,18 @@ static void dsi_ctrl_dma_cmd_wait_for_done(struct dsi_ctrl *dsi_ctrl)
 		} else {
 			SDE_EVT32(dsi_ctrl->cell_index, SDE_EVTLOG_ERROR);
 			DSI_CTRL_ERR(dsi_ctrl,
-					"Command transfer failed\n");
+				"Command transfer failed: status=%08x fifo=%08x int=%08x trig=%08x\n",
+				DSI_R32(&dsi_ctrl->hw, DSI_STATUS),
+				DSI_R32(&dsi_ctrl->hw, DSI_FIFO_STATUS),
+				DSI_R32(&dsi_ctrl->hw, DSI_INT_CTRL),
+				DSI_R32(&dsi_ctrl->hw, DSI_TRIG_CTRL));
+			DSI_CTRL_ERR(dsi_ctrl,
+				"Command DMA: ctrl=%08x offset=%08x length=%08x tpg=%08x misc=%08x\n",
+				DSI_R32(&dsi_ctrl->hw, DSI_COMMAND_MODE_DMA_CTRL),
+				DSI_R32(&dsi_ctrl->hw, DSI_DMA_CMD_OFFSET),
+				DSI_R32(&dsi_ctrl->hw, DSI_DMA_CMD_LENGTH),
+				DSI_R32(&dsi_ctrl->hw, DSI_TEST_PATTERN_GEN_CTRL),
+				DSI_DISP_CC_R32(&dsi_ctrl->hw, 0));
 		}
 		dsi_ctrl_disable_status_interrupt(dsi_ctrl,
 					DSI_SINT_CMD_MODE_DMA_DONE);
@@ -441,6 +453,10 @@ static void dsi_ctrl_post_cmd_transfer(struct dsi_ctrl *dsi_ctrl)
 	}
 
 	mutex_lock(&dsi_ctrl->ctrl_lock);
+
+	/* FIFO bytes must remain available until the command has completed. */
+	if (dsi_ctrl->pending_cmd_flags & DSI_CTRL_CMD_FIFO_STORE)
+		dsi_hw_ops.reset_cmd_fifo(&dsi_ctrl->hw);
 
 	if (dsi_ctrl->hw.reset_trig_ctrl)
 		dsi_hw_ops.reset_trig_ctrl(&dsi_ctrl->hw,
@@ -1456,7 +1472,8 @@ static void dsi_kickoff_msg_tx(struct dsi_ctrl *dsi_ctrl,
 		}
 
 
-		dsi_hw_ops.reset_cmd_fifo(&dsi_ctrl->hw);
+		if (!(flags & DSI_CTRL_CMD_FIFO_STORE))
+			dsi_hw_ops.reset_cmd_fifo(&dsi_ctrl->hw);
 
 		/*
 		 * DSI 2.2 needs a soft reset whenever we send non-embedded
@@ -1475,8 +1492,8 @@ static int dsi_message_tx(struct dsi_ctrl *dsi_ctrl, struct dsi_cmd_desc *cmd_de
 {
 	int rc = 0;
 	struct mipi_dsi_packet packet;
-	struct dsi_ctrl_cmd_dma_fifo_info cmd;
-	struct dsi_ctrl_cmd_dma_info cmd_mem;
+	struct dsi_ctrl_cmd_dma_fifo_info cmd = { 0 };
+	struct dsi_ctrl_cmd_dma_info cmd_mem = { 0 };
 	const struct mipi_dsi_msg *msg;
 	u32 length = 0;
 	u8 *buffer = NULL;
@@ -1583,6 +1600,9 @@ static int dsi_message_tx(struct dsi_ctrl *dsi_ctrl, struct dsi_cmd_desc *cmd_de
 				  true : false;
 		cmd.use_lpm = (msg->flags & MIPI_DSI_MSG_USE_LPM) ?
 				  true : false;
+		/* Command scheduling also reads these fields for FIFO transfers. */
+		cmd_mem.en_broadcast = cmd.en_broadcast;
+		cmd_mem.is_master = cmd.is_master;
 	}
 
 kickoff:
