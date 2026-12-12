@@ -546,6 +546,17 @@ static void sde_encoder_phys_cmd_mode_set(
 
 	phys_enc->kickoff_timeout_ms =
 		sde_encoder_helper_get_kickoff_timeout_ms(phys_enc->parent);
+
+	/*
+	 * Without continuous splash, prepare_commit runs before the first
+	 * assignment of the pingpong block. Quiesce any inherited refresh
+	 * now, before bridge pre-enable resets DSI and sends panel commands.
+	 */
+	if (IS_SDM845_TARGET(phys_enc->sde_kms->catalog->hw_rev) &&
+			!phys_enc->cont_splash_enabled && !phys_enc->has_intf_te &&
+			phys_enc->enable_state == SDE_ENC_DISABLED &&
+			phys_enc->ops.disable_autorefresh)
+		phys_enc->ops.disable_autorefresh(phys_enc);
 }
 
 static int _sde_encoder_phys_cmd_handle_framedone_timeout(
@@ -2011,6 +2022,12 @@ static void _sde_encoder_phys_disable_autorefresh(struct sde_encoder_phys *phys_
 
 	sde_kms = phys_enc->sde_kms;
 
+	/*
+	 * The hardware read above established that refresh is enabled. The
+	 * zero-initialized cache may disagree after a non-splash handoff;
+	 * do not let the state-change filter elide the disable write.
+	 */
+	cmd_enc->autorefresh.cfg.enable = true;
 	sde_encoder_phys_cmd_connect_te(phys_enc, false);
 	_sde_encoder_phys_cmd_config_autorefresh(phys_enc, 0);
 	phys_enc->autorefresh_disable_trans = true;
