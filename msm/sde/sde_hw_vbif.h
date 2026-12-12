@@ -124,7 +124,13 @@ struct sde_hw_vbif {
 	 * must be take by client before using any ops
 	 */
 	struct mutex mutex;
+
+	/* Protected by mutex; only undo votes acquired by this driver. */
+	bool axi_halt_owned;
+	bool axi_clkon_owned;
 };
+
+int sde_hw_vbif_resume_axi(struct sde_hw_vbif *vbif);
 
 struct sde_vbif_clk_ops {
 	/**

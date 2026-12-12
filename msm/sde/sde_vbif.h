@@ -134,6 +134,7 @@ void sde_vbif_init_memtypes(struct sde_kms *sde_kms);
  * @sde_kms:	SDE handler
  */
 void sde_vbif_axi_halt_request(struct sde_kms *sde_kms);
+void sde_vbif_axi_resume(struct sde_kms *sde_kms);
 
 /**
  * sde_vbif_halt_xin_mask - halts/unhalts all the xin clients present in

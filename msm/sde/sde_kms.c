@@ -4662,6 +4662,11 @@ static void sde_kms_handle_power_event(u32 event_type, void *usr)
 	SDE_EVT32_VERBOSE(event_type);
 
 	if (event_type == SDE_POWER_EVENT_POST_ENABLE) {
+		if (IS_SDM845_TARGET(sde_kms->catalog->hw_rev) &&
+				!sde_in_trusted_vm(sde_kms) &&
+				!is_sde_rsc_available(SDE_RSC_INDEX))
+			sde_vbif_axi_resume(sde_kms);
+
 		sde_irq_update(msm_kms, true);
 		sde_kms->first_kickoff = true;
 

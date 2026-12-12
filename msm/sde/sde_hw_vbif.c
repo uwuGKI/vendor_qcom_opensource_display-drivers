@@ -191,8 +191,25 @@ static void sde_hw_set_axi_halt(struct sde_hw_vbif *vbif)
 {
 	struct sde_hw_blk_reg_map *c = &vbif->hw;
 
-	SDE_REG_WRITE(c, VBIF_CLKON, BIT(0));
-	SDE_REG_WRITE(c, VBIF_AXI_HALT_CTRL0, BIT(0));
+	u32 val;
+
+	if (!IS_SDM845_TARGET(c->hw_rev)) {
+		SDE_REG_WRITE(c, VBIF_CLKON, BIT(0));
+		SDE_REG_WRITE(c, VBIF_AXI_HALT_CTRL0, BIT(0));
+		wmb(); /* order halt before acknowledgement */
+		return;
+	}
+
+	val = SDE_REG_READ(c, VBIF_CLKON);
+	if (!(val & BIT(0))) {
+		vbif->axi_clkon_owned = true;
+		SDE_REG_WRITE(c, VBIF_CLKON, val | BIT(0));
+	}
+	val = SDE_REG_READ(c, VBIF_AXI_HALT_CTRL0);
+	if (!(val & BIT(0))) {
+		vbif->axi_halt_owned = true;
+		SDE_REG_WRITE(c, VBIF_AXI_HALT_CTRL0, val | BIT(0));
+	}
 	wmb(); /* make sure that axi transactions are halted */
 }
 
@@ -202,7 +219,34 @@ static int sde_hw_get_axi_halt_status(struct sde_hw_vbif *vbif)
 	int ctrl = 0;
 
 	return read_poll_timeout(sde_reg_read, ctrl, (ctrl & BIT(0)),
-			100, false, 4000, c, VBIF_AXI_HALT_CTRL1);
+			100, 4000, false, c, VBIF_AXI_HALT_CTRL1);
+}
+
+/* SDM845 can retain the halt request across runtime power transitions. */
+int sde_hw_vbif_resume_axi(struct sde_hw_vbif *vbif)
+{
+	struct sde_hw_blk_reg_map *c = &vbif->hw;
+	u32 val;
+	int rc;
+
+	if (vbif->axi_halt_owned) {
+		val = SDE_REG_READ(c, VBIF_AXI_HALT_CTRL0);
+		if (val & BIT(0)) {
+			SDE_REG_WRITE(c, VBIF_AXI_HALT_CTRL0, val & ~BIT(0));
+			wmb(); /* release before testing the acknowledgement */
+		}
+		rc = read_poll_timeout(sde_reg_read, val, !(val & BIT(0)),
+				100, 4000, false, c, VBIF_AXI_HALT_CTRL1);
+		if (rc)
+			return rc;
+		vbif->axi_halt_owned = false;
+	}
+	if (vbif->axi_clkon_owned) {
+		val = SDE_REG_READ(c, VBIF_CLKON);
+		SDE_REG_WRITE(c, VBIF_CLKON, val & ~BIT(0));
+		vbif->axi_clkon_owned = false;
+	}
+	return 0;
 }
 
 static void sde_hw_set_qos_remap(struct sde_hw_vbif *vbif,

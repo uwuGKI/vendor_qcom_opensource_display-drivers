@@ -670,6 +670,27 @@ void sde_vbif_axi_halt_request(struct sde_kms *sde_kms)
 	}
 }
 
+void sde_vbif_axi_resume(struct sde_kms *sde_kms)
+{
+	struct sde_hw_vbif *vbif;
+	int i, rc;
+
+	if (!sde_kms_is_vbif_operation_allowed(sde_kms) ||
+			test_bit(SDE_FEATURE_EMULATED_ENV, sde_kms->catalog->features))
+		return;
+
+	for (i = 0; i < ARRAY_SIZE(sde_kms->hw_vbif); i++) {
+		vbif = sde_kms->hw_vbif[i];
+		if (!vbif || !vbif->cap)
+			continue;
+		mutex_lock(&vbif->mutex);
+		rc = sde_hw_vbif_resume_axi(vbif);
+		mutex_unlock(&vbif->mutex);
+		if (rc)
+			SDE_ERROR("VBIF %d AXI resume failed: %d\n", i, rc);
+	}
+}
+
 int sde_vbif_halt_xin_mask(struct sde_kms *sde_kms, u32 xin_id_mask,
 				bool halt)
 {
