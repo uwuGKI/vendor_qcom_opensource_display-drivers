@@ -4690,7 +4690,14 @@ static void sde_kms_handle_power_event(u32 event_type, void *usr)
 			return;
 
 		_sde_kms_active_override(sde_kms, true);
-		if (!is_sde_rsc_available(SDE_RSC_INDEX))
+		/*
+		 * SDM845 loses memory-backed scanout after a global AXI
+		 * halt, even when the request and ack clear on resume.
+		 * Follow its downstream power sequence and leave the
+		 * per-XIN quiesce operations independent of this vote.
+		 */
+		if (!IS_SDM845_TARGET(sde_kms->catalog->hw_rev) &&
+				!is_sde_rsc_available(SDE_RSC_INDEX))
 			sde_vbif_axi_halt_request(sde_kms);
 	}
 }
