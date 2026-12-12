@@ -3126,6 +3126,19 @@ int dsi_ctrl_host_init(struct dsi_ctrl *dsi_ctrl, bool skip_op)
 	 * as bootloader/primary vm takes care of them respectively
 	 */
 	if (!skip_op) {
+		/*
+		 * A non-splash v2.2 handoff can leave CMD_MODE_EN asserted
+		 * with no software owner. Host setup preserves the engine
+		 * bits and soft reset restores them. Keep the inherited MDP
+		 * stream disabled until transfer_prepare takes the first vote.
+		 */
+		if (dsi_ctrl->version == DSI_CTRL_VERSION_2_2 &&
+				dsi_ctrl->host_config.panel_mode == DSI_OP_CMD_MODE &&
+				!dsi_ctrl->cmd_engine_refcount &&
+				dsi_ctrl->current_state.cmd_engine_state == DSI_CTRL_ENGINE_OFF &&
+				(DSI_R32(&dsi_ctrl->hw, DSI_CTRL) & BIT(2)))
+			dsi_ctrl->hw.ops.cmd_engine_en(&dsi_ctrl->hw, false);
+
 		dsi_ctrl->hw.ops.setup_lane_map(&dsi_ctrl->hw,
 					&dsi_ctrl->host_config.lane_map);
 
