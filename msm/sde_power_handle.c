@@ -950,11 +950,12 @@ rsc_err:
 reg_bus_hdl_err:
 	msm_dss_enable_vreg(mp->vreg_config, mp->num_vreg, 0);
 vreg_err:
-	for (i-- ; i >= 0 && phandle->data_bus_handle[i].data_paths_cnt > 0; i--)
-		_sde_power_data_bus_set_quota(
-			&phandle->data_bus_handle[i],
-			SDE_POWER_HANDLE_DISABLE_BUS_AB_QUOTA,
-			SDE_POWER_HANDLE_DISABLE_BUS_IB_QUOTA);
+	for (i--; i >= 0; i--)
+		if (phandle->data_bus_handle[i].data_paths_cnt > 0)
+			_sde_power_data_bus_set_quota(
+				&phandle->data_bus_handle[i],
+				SDE_POWER_HANDLE_DISABLE_BUS_AB_QUOTA,
+				SDE_POWER_HANDLE_DISABLE_BUS_IB_QUOTA);
 	SDE_ATRACE_END("sde_power_resource_enable");
 	mutex_unlock(&phandle->phandle_lock);
 	return rc;
