@@ -555,8 +555,25 @@ static void sde_encoder_phys_cmd_mode_set(
 	if (IS_SDM845_TARGET(phys_enc->sde_kms->catalog->hw_rev) &&
 			!phys_enc->cont_splash_enabled && !phys_enc->has_intf_te &&
 			phys_enc->enable_state == SDE_ENC_DISABLED &&
-			phys_enc->ops.disable_autorefresh)
+			phys_enc->ops.disable_autorefresh &&
+			phys_enc->ops.is_autorefresh_enabled &&
+			phys_enc->ops.is_autorefresh_enabled(phys_enc)) {
+		struct sde_hw_ctl *ctl = phys_enc->hw_ctl;
+
 		phys_enc->ops.disable_autorefresh(phys_enc);
+
+		/*
+		 * Stopping future refreshes does not cancel an in-flight
+		 * command frame. Retire the inherited CTL path before the
+		 * bridge resets the link, as on command encoder teardown.
+		 */
+		if (phys_enc->ops.is_autorefresh_enabled(phys_enc) ||
+				!ctl->ops.reset || ctl->ops.reset(ctl)) {
+			SDE_ERROR_CMDENC(cmd_enc, "failed to quiesce inherited ctl%d\n",
+					ctl->idx - CTL_0);
+			phys_enc->enable_state = SDE_ENC_ERR_NEEDS_HW_RESET;
+		}
+	}
 }
 
 static int _sde_encoder_phys_cmd_handle_framedone_timeout(
