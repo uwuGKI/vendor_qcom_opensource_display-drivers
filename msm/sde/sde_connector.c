@@ -1140,7 +1140,7 @@ static int _sde_connector_update_dirty_properties(
 {
 	struct sde_connector *c_conn;
 	struct sde_connector_state *c_state;
-	int idx;
+	int idx, rc;
 
 	if (!connector) {
 		SDE_ERROR("invalid argument\n");
