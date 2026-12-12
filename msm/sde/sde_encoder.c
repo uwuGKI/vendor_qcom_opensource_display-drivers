@@ -3229,10 +3229,15 @@ static void _sde_encoder_setup_dither(struct sde_encoder_phys *phys)
 		num_lm = sde_rm_topology_get_num_lm(&sde_kms->rm, topology);
 		for (i = 0; i < num_lm; i++) {
 			hw_pp = sde_enc->hw_pp[i];
-			if (phys->hw_pp->ops.setup_dither(hw_pp, NULL, 0))
+			ret = phys->hw_pp->ops.setup_dither(hw_pp, NULL, 0);
+			if (ret) {
+				phys->dither_update_pending = true;
+				SDE_ERROR("failed to disable dither rc=%d\n", ret);
 				return;
+			}
 		}
 		phys->dimlayer_dither_enabled = false;
+		phys->dither_update_pending = false;
 		return;
 	}
 
@@ -3242,9 +3247,14 @@ static void _sde_encoder_setup_dither(struct sde_encoder_phys *phys)
 
 	/* A dim-layer transition can change dither without a dirty blob. */
 	if (ret == -ENODATA &&
-			dimlayer_mode != phys->dimlayer_dither_enabled)
+			(dimlayer_mode != phys->dimlayer_dither_enabled ||
+			 phys->dither_update_pending))
 		ret = sde_connector_get_dither_cfg(phys->connector,
 				phys->connector->state, &dither_cfg, &len, true);
+
+	/* A failed disable still needs register writes after its blob is clean. */
+	if (ret == -ENODATA && phys->dither_update_pending && !dither_cfg)
+		ret = 0;
 
 	/* skip reg writes when return values are invalid or no data */
 	if (ret)
@@ -3264,10 +3274,15 @@ static void _sde_encoder_setup_dither(struct sde_encoder_phys *phys)
 	num_lm = sde_rm_topology_get_num_lm(&sde_kms->rm, topology);
 	for (i = 0; i < num_lm; i++) {
 		hw_pp = sde_enc->hw_pp[i];
-		if (phys->hw_pp->ops.setup_dither(hw_pp, dither_cfg, len))
+		ret = phys->hw_pp->ops.setup_dither(hw_pp, dither_cfg, len);
+		if (ret) {
+			phys->dither_update_pending = true;
+			SDE_ERROR("failed to set up dither rc=%d\n", ret);
 			return;
+		}
 	}
 	phys->dimlayer_dither_enabled = dimlayer_programmed;
+	phys->dither_update_pending = false;
 }
 
 void sde_encoder_virt_restore(struct drm_encoder *drm_enc)

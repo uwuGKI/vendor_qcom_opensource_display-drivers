@@ -325,6 +325,7 @@ struct sde_encoder_irq {
  * @cwb_disable_pending:  Set to true when cwb disable is in progress
  *                       and HW is still attached to CTL
  * @dimlayer_dither_enabled: Last successfully programmed OnePlus dim-layer dither
+ * @dither_update_pending: Retry an incomplete dither update even if mode reverts
  */
 struct sde_encoder_phys {
 	struct drm_encoder *parent;
@@ -377,6 +378,7 @@ struct sde_encoder_phys {
 	bool autorefresh_disable_trans;
 	bool cwb_disable_pending;
 	bool dimlayer_dither_enabled;
+	bool dither_update_pending;
 };
 
 static inline int sde_encoder_phys_inc_pending(struct sde_encoder_phys *phys)
