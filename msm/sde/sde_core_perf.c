@@ -13,7 +13,7 @@
 #include <linux/clk.h>
 #include <linux/bitmap.h>
 #include <linux/sde_rsc.h>
-#include <linux/soc/qcom/llcc-qcom.h>
+#include <platform/linux/soc/qcom/llcc-qcom.h>
 
 #include "msm_prop.h"
 

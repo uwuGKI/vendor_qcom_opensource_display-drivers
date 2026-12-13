@@ -13,7 +13,7 @@
 #include <linux/iommu.h>
 #include <linux/dma-buf.h>
 #include <linux/platform_device.h>
-#include <linux/soc/qcom/llcc-qcom.h>
+#include <platform/linux/soc/qcom/llcc-qcom.h>
 #include <linux/kthread.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-fh.h>

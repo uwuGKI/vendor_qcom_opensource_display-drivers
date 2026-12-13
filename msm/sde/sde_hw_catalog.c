@@ -8,7 +8,7 @@
 #include <linux/slab.h>
 #include <linux/of_address.h>
 #include <linux/platform_device.h>
-#include <linux/soc/qcom/llcc-qcom.h>
+#include <platform/linux/soc/qcom/llcc-qcom.h>
 #include <linux/pm_qos.h>
 #include <soc/qcom/of_common.h>
 

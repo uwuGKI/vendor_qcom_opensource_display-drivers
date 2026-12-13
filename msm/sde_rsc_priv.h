@@ -11,7 +11,7 @@
 #include <linux/sde_io_util.h>
 #include <linux/sde_rsc.h>
 
-#include <soc/qcom/tcs.h>
+#include <platform/soc/qcom/tcs.h>
 #include "sde_power_handle.h"
 
 #define SDE_RSC_COMPATIBLE "disp_rscc"

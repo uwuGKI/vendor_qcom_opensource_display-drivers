@@ -19,7 +19,7 @@
 #include <linux/uaccess.h>
 #include <linux/module.h>
 
-#include <soc/qcom/rpmh.h>
+#include <platform/soc/qcom/rpmh.h>
 #include "msm_drv.h"
 #include "sde_rsc_priv.h"
 #include "sde_dbg.h"
