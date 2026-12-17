@@ -853,6 +853,7 @@ int sde_power_resource_enable(struct sde_power_handle *phandle, bool enable)
 {
 	int rc = 0, i = 0;
 	struct dss_module_power *mp;
+	static bool g_k618_sde_tbu_powered;
 
 	if (!phandle) {
 		pr_err("invalid input argument\n");
@@ -887,11 +888,13 @@ int sde_power_resource_enable(struct sde_power_handle *phandle, bool enable)
 				}
 			}
 		}
-		rc = msm_dss_enable_vreg(mp->vreg_config, mp->num_vreg,
-				enable);
-		if (rc) {
-			pr_err("failed to enable vregs rc=%d\n", rc);
-			goto vreg_err;
+		if (!g_k618_sde_tbu_powered) {
+			rc = msm_dss_enable_vreg(mp->vreg_config, mp->num_vreg,
+					true);
+			if (rc) {
+				pr_err("failed to enable vregs rc=%d\n", rc);
+				goto vreg_err;
+			}
 		}
 
 		rc = sde_power_scale_reg_bus(phandle, VOTE_INDEX_LOW, true);
@@ -907,16 +910,27 @@ int sde_power_resource_enable(struct sde_power_handle *phandle, bool enable)
 			goto rsc_err;
 		}
 
-		rc = msm_dss_enable_clk(mp->clk_config, mp->num_clk, enable);
-		if (rc) {
-			pr_err("clock enable failed rc:%d\n", rc);
-			goto clk_err;
+		if (!g_k618_sde_tbu_powered) {
+			rc = msm_dss_enable_clk(mp->clk_config, mp->num_clk, true);
+			if (rc) {
+				pr_err("clock enable failed rc:%d\n", rc);
+				goto clk_err;
+			}
+			g_k618_sde_tbu_powered = true;
 		}
 
 		sde_power_event_trigger_locked(phandle,
 				SDE_POWER_EVENT_POST_ENABLE);
 
 	} else {
+		/*
+		 * Linux 6.18 mainline arm-smmu issues TLBSYNC to the MDSS TBU
+		 * during drm_atomic_helper_cleanup_planes() right after CRTC
+		 * disable and whenever Gralloc frees DMA-BUFs while screen is
+		 * off. Keep MDSS_CORE_GDSC + TBU clocks alive at idle rate
+		 * while dropping all DDR/MNOC bus votes to 0 and powering off
+		 * DSI PHY, Iris7p, and the OLED panel rails completely.
+		 */
 		sde_power_event_trigger_locked(phandle,
 				SDE_POWER_EVENT_PRE_DISABLE);
 
@@ -924,11 +938,7 @@ int sde_power_resource_enable(struct sde_power_handle *phandle, bool enable)
 		sde_power_rsc_update(phandle, false);
 
 		sde_power_mmrm_reserve(phandle);
-		msm_dss_enable_clk(mp->clk_config, mp->num_clk, enable);
-
-		sde_power_scale_reg_bus(phandle, VOTE_INDEX_DISABLE, true);
-
-		msm_dss_enable_vreg(mp->vreg_config, mp->num_vreg, enable);
+		sde_power_scale_reg_bus(phandle, VOTE_INDEX_LOW, true);
 
 		for (i = SDE_POWER_HANDLE_DBUS_ID_MAX - 1; i >= 0; i--)
 			if (phandle->data_bus_handle[i].data_paths_cnt > 0)

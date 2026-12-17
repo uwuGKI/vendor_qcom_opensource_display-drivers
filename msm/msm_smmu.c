@@ -27,6 +27,10 @@
 
 #include <soc/qcom/secure_buffer.h>
 
+#ifdef OPLUS_FEATURE_DISPLAY
+#include <soc/oplus/boot/oplus_project.h>
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 #include "msm_drv.h"
 #include "msm_gem.h"
 #include "msm_mmu.h"
@@ -192,8 +196,10 @@ static int msm_smmu_one_to_one_map(struct msm_mmu *mmu, uint32_t iova,
 	if (!client || !client->domain)
 		return -ENODEV;
 
-	ret = iommu_map(client->domain, dest_address, dest_address,
-			size, prot);
+	if (iommu_iova_to_phys(client->domain, dest_address) == dest_address)
+		return 0;
+
+	ret = iommu_map(client->domain, dest_address, dest_address, size, prot, GFP_KERNEL);
 	if (ret)
 		pr_err("smmu map failed\n");
 
@@ -208,8 +214,7 @@ static int msm_smmu_map(struct msm_mmu *mmu, uint64_t iova,
 	size_t ret = 0;
 
 	if (sgt && sgt->sgl) {
-		ret = iommu_map_sg(client->domain, iova, sgt->sgl,
-				sgt->orig_nents, prot);
+		ret = iommu_map_sg(client->domain, iova, sgt->sgl, sgt->orig_nents, prot, GFP_KERNEL);
 		WARN_ON((int)ret < 0);
 		DRM_DEBUG("%pad/0x%x/0x%x/\n", &sgt->sgl->dma_address,
 				sgt->sgl->dma_length, prot);
@@ -464,6 +469,14 @@ static int msm_smmu_fault_handler(struct iommu_domain *domain,
 	SDE_EVT32(iova, flags);
 	DRM_ERROR("trigger dump, iova=0x%08lx, flags=0x%x\n", iova, flags);
 	DRM_ERROR("SMMU device:%s", client->dev ? client->dev->kobj.name : "");
+#ifdef OPLUS_FEATURE_DISPLAY
+	if (get_eng_version() == AGING) {
+		SDE_EVT32(0x11, 0x22, 0x33);
+		SDE_DBG_DUMP(SDE_DBG_BUILT_IN_ALL, "panic");
+	} else {
+		oplus_sde_evtlog_dump_all();
+	}
+#endif /* OPLUS_FEATURE_DISPLAY */
 
 	/*
 	 * return -ENOSYS to allow smmu driver to dump out useful
@@ -547,6 +560,8 @@ static int msm_smmu_probe(struct platform_device *pdev)
 	if (!client->dev->dma_parms)
 		client->dev->dma_parms = devm_kzalloc(client->dev,
 				sizeof(*client->dev->dma_parms), GFP_KERNEL);
+	dma_set_mask_and_coherent(client->dev, DMA_BIT_MASK(32));
+	client->dev->bus_dma_limit = DMA_BIT_MASK(32);
 	dma_set_max_seg_size(client->dev, DMA_BIT_MASK(32));
 	dma_set_seg_boundary(client->dev, (unsigned long)DMA_BIT_MASK(64));
 
@@ -569,7 +584,7 @@ static int msm_smmu_probe(struct platform_device *pdev)
 	return ret;
 }
 
-static int msm_smmu_remove(struct platform_device *pdev)
+static void msm_smmu_remove(struct platform_device *pdev)
 {
 	struct msm_smmu_client *client;
 	struct msm_smmu_client *curr, *next;
@@ -586,7 +601,7 @@ static int msm_smmu_remove(struct platform_device *pdev)
 	}
 	mutex_unlock(&smmu_list_lock);
 
-	return 0;
+	return;
 }
 
 static struct platform_driver msm_smmu_driver = {
@@ -617,3 +632,5 @@ void __exit msm_smmu_driver_cleanup(void)
 
 MODULE_LICENSE("GPL v2");
 MODULE_DESCRIPTION("MSM SMMU driver");
+
+MODULE_IMPORT_NS("DMA_BUF");

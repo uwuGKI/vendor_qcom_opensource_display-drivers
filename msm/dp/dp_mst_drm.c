@@ -285,8 +285,7 @@ static const struct dp_drm_mst_fw_helper_ops drm_dp_mst_fw_helper_ops = {
 
 /* DP MST Bridge OPs */
 
-static int dp_mst_bridge_attach(struct drm_bridge *dp_bridge,
-				enum drm_bridge_attach_flags flags)
+static int dp_mst_bridge_attach(struct drm_bridge *dp_bridge, struct drm_encoder *__k618_enc, enum drm_bridge_attach_flags flags)
 {
 	struct dp_mst_bridge *bridge;
 
@@ -842,6 +841,7 @@ int dp_mst_drm_bridge_init(void *data, struct drm_encoder *encoder)
 	bridge->display = display;
 	bridge->base.funcs = &dp_mst_bridge_ops;
 	bridge->base.encoder = encoder;
+	kref_init(&bridge->base.refcount);
 
 	priv = dev->dev_private;
 

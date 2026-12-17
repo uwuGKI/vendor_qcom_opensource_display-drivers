@@ -59,8 +59,7 @@ void convert_to_drm_mode(const struct dp_display_mode *dp_mode,
 	drm_mode_set_name(drm_mode);
 }
 
-static int dp_bridge_attach(struct drm_bridge *dp_bridge,
-				enum drm_bridge_attach_flags flags)
+static int dp_bridge_attach(struct drm_bridge *dp_bridge, struct drm_encoder *__k618_enc, enum drm_bridge_attach_flags flags)
 {
 	struct dp_bridge *bridge = to_dp_bridge(dp_bridge);
 
@@ -624,6 +623,7 @@ int dp_drm_bridge_init(void *data, struct drm_encoder *encoder,
 	bridge->display = display;
 	bridge->base.funcs = &dp_bridge_ops;
 	bridge->base.encoder = encoder;
+	kref_init(&bridge->base.refcount);
 
 	priv = dev->dev_private;
 
@@ -742,7 +742,7 @@ int dp_connector_install_properties(void *display, struct drm_connector *conn)
 	 */
 	if (!base_conn->colorspace_property) {
 		/* This is the base connector. create the drm property */
-		rc = drm_mode_create_dp_colorspace_property(base_conn);
+		rc = drm_mode_create_dp_colorspace_property(base_conn, 0);
 		if (rc)
 			return rc;
 	} else {

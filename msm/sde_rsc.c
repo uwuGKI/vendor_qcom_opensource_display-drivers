@@ -1116,7 +1116,7 @@ end:
 }
 EXPORT_SYMBOL(sde_rsc_client_trigger_vote);
 
-#if defined(CONFIG_DEBUG_FS)
+//#if defined(CONFIG_DEBUG_FS)
 void sde_rsc_debug_dump(u32 mux_sel)
 {
 	struct sde_rsc_priv *rsc;
@@ -1130,6 +1130,7 @@ void sde_rsc_debug_dump(u32 mux_sel)
 		rsc->hw_ops.debug_dump(rsc, mux_sel);
 }
 
+#if defined(CONFIG_DEBUG_FS)
 static int _sde_debugfs_status_show(struct seq_file *s, void *data)
 {
 	struct sde_rsc_priv *rsc;
@@ -1847,12 +1848,12 @@ rsc_alloc_fail:
 	return ret;
 }
 
-static int sde_rsc_remove(struct platform_device *pdev)
+static void sde_rsc_remove(struct platform_device *pdev)
 {
 	struct sde_rsc_priv *rsc = platform_get_drvdata(pdev);
 
 	sde_rsc_deinit(pdev, rsc);
-	return 0;
+	return;
 }
 
 static int sde_rsc_rpmh_probe(struct platform_device *pdev)
@@ -1873,14 +1874,12 @@ static int sde_rsc_rpmh_probe(struct platform_device *pdev)
 	return 0;
 }
 
-int sde_rsc_rpmh_remove(struct platform_device *pdev)
+void sde_rsc_rpmh_remove(struct platform_device *pdev)
 {
 	int i;
 
 	for (i = 0; i < MAX_RSC_COUNT; i++)
 		rpmh_dev[i] = NULL;
-
-	return 0;
 }
 
 static const struct of_device_id dt_match[] = {

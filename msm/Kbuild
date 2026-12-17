@@ -1,3 +1,49 @@
+DISP_ROOT := $(abspath $(src)/..)
+PD_ROOT := $(abspath $(src)/../../platform-drivers)
+KBUILD_EXTRA_SYMBOLS += $(wildcard $(obj)/../../platform-drivers/drivers/foundation/*Module.symvers) $(wildcard $(obj)/../../platform-drivers/drivers/mm_prereqs/*Module.symvers) $(wildcard $(obj)/../../platform-drivers/*Module.symvers)
+# SPDX-License-Identifier: GPL-2.0-only
+DISPLAY_ROOT := $(DISP_ROOT)
+CONFIG_ARCH_KALAMA := y
+CONFIG_PXLW_IRIS := y
+CONFIG_DRM_OPLUS := y
+CONFIG_DRM_OPLUS_NOTIFY := y
+CONFIG_THERMAL_OF := y
+
+LINUXINCLUDE := -I$(DISP_ROOT) -I$(DISP_ROOT)/include -I$(DISP_ROOT)/include/linux -I$(DISP_ROOT)/include/uapi/display \
+                -I$(DISP_ROOT)/msm -I$(DISP_ROOT)/msm/dp -I$(DISP_ROOT)/msm/dsi -I$(DISP_ROOT)/msm/sde -I$(DISP_ROOT)/msm/iris -I$(DISP_ROOT)/msm/iris/common \
+                -I$(DISP_ROOT)/oplus -I$(DISP_ROOT)/rotator \
+                -I$(PD_ROOT)/drivers/mm_prereqs/pub_inc -I$(PD_ROOT)/drivers/mm_prereqs/pub_inc/uapi \
+                -I$(PD_ROOT)/include/shared_compat/include \
+                -I$(PD_ROOT)/include/kalama_compat \
+                -I$(PD_ROOT)/include/shared_compat/gunyah_override_inc -I$(PD_ROOT)/include/shared_compat/gunyah_override_inc/uapi $(LINUXINCLUDE)
+
+ccflags-y += -include $(PD_ROOT)/include/shared_compat/k618_compat.h \
+             -include $(DISP_ROOT)/drm_618_local.h \
+             -include $(DISP_ROOT)/config/gki_kalamadispconf.h \
+             -I$(PD_ROOT)/include/shared_compat/include \
+             -I$(PD_ROOT)/include/shared_compat/include/uapi \
+             -I$(PD_ROOT)/include/shared_compat/arch_arm64_include \
+             -I$(PD_ROOT)/drivers/clk/qcom \
+             -DCONFIG_ARCH_KALAMA=1 \
+             -DCONFIG_QCOM_RPMH=1 \
+             -DOPLUS_FEATURE_DISPLAY=1 \
+             -DOPLUS_FEATURE_DISPLAY_ADFR=1 \
+             -DOPLUS_FEATURE_DISPLAY_HIGH_PRECISION=1 \
+             -DOPLUS_FEATURE_DISPLAY_TEMP_COMPENSATION=1 \
+             -DOPLUS_FEATURE_DISPLAY_ONSCREENFINGERPRINT=1 \
+             -DOPLUS_FEATURE_PXLW_IRIS5=1 \
+             -DCONFIG_PXLW_IRIS=1 \
+             -DPXLW_IRIS_DUAL=1 \
+             -DCONFIG_DRM_OPLUS=1 \
+             -DCONFIG_DRM_OPLUS_NOTIFY=1 \
+             -fno-sanitize=array-bounds -fno-sanitize=local-bounds -Wno-array-bounds \
+             -Wno-macro-redefined -Wno-missing-prototypes -Wno-unused-function \
+             -Wno-unused-variable -Wno-unused-but-set-variable -Wno-unused-but-set-parameter \
+             -Wno-implicit-fallthrough -Wno-format -Wno-enum-conversion \
+             -Wno-cast-function-type-strict -Wno-incompatible-pointer-types-discards-qualifiers \
+             -Wno-deprecated-declarations -Wno-sometimes-uninitialized \
+             -Wno-uninitialized -Wno-misleading-indentation -Wno-parentheses-equality
+
 # SPDX-License-Identifier: GPL-2.0-only
 
 KDIR := $(TOP)/kernel_platform/msm-kernel
@@ -62,6 +108,11 @@ LINUX_INC +=	-I$(DISPLAY_ROOT) \
 	-I$(DISPLAY_ROOT)/msm/sde \
 	-I$(DISPLAY_ROOT)/include/uapi/display \
 
+ifeq (${CONFIG_PXLW_IRIS},y)
+PWATOP=$(DISPLAY_ROOT)/msm/iris
+LINUX_INC += -I$(PWATOP)/
+endif
+
 CDEFINES +=	-DANI_LITTLE_BYTE_ENDIAN \
 	-DANI_LITTLE_BIT_ENDIAN \
 	-DDOT11F_LITTLE_ENDIAN_HOST \
@@ -69,7 +120,6 @@ CDEFINES +=	-DANI_LITTLE_BYTE_ENDIAN \
 	-DANI_OS_TYPE_ANDROID=6 \
 	-DPTT_SOCK_SVC_ENABLE \
 	-Wall\
-	-Werror\
 	-D__linux__
 
 KBUILD_CPPFLAGS += $(CDEFINES)
@@ -80,8 +130,8 @@ ifeq ($(call cc-option-yn, -Wmaybe-uninitialized),y)
 EXTRA_CFLAGS += -Wmaybe-uninitialized
 endif
 
-KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/vendor/qcom/opensource/display-drivers/hdcp/Module.symvers
-KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/vendor/qcom/opensource/display-drivers/msm/Module.symvers
+KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/sm8550-modules/qcom/opensource/display-drivers/hdcp/Module.symvers
+KBUILD_EXTRA_SYMBOLS +=$(OUT)/obj/sm8550-modules/qcom/opensource/display-drivers/msm/Module.symvers
 
 ifeq ($(call cc-option-yn, -Wheader-guard),y)
 EXTRA_CFLAGS += -Wheader-guard
@@ -156,6 +206,27 @@ msm_drm-$(CONFIG_DRM_MSM_DP_MST) += dp/dp_mst_drm.o
 
 msm_drm-$(CONFIG_DRM_MSM_DP_USBPD_LEGACY) += dp/dp_usbpd.o
 
+#ifdef OPLUS_FEATURE_DISPLAY
+###########################################################################################
+#build oplus so
+msm_drm-$(CONFIG_DRM_OPLUS) += ../oplus/oplus_dsi_support.o \
+	../oplus/oplus_display_private_api.o \
+	../oplus/oplus_dc_diming.o \
+	../oplus/oplus_adfr.o \
+	../oplus/oplus_display_temp_compensation.o \
+	../oplus/oplus_onscreenfingerprint.o \
+	../oplus/oplus_ffl.o \
+	../oplus/oplus_display_panel.o \
+	../oplus/oplus_display_panel_power.o \
+	../oplus/oplus_display_panel_seed.o \
+	../oplus/oplus_display_panel_common.o \
+	../oplus/oplus_display_esd.o \
+	../oplus/oplus_bl.o \
+	../oplus/oplus_display_panel_feature.o \
+	../oplus/oplus_display_interface.o \
+	../oplus/oplus_display_panel_cabc.o
+#endif /* OPLUS_FEATURE_DISPLAY */
+
 msm_drm-$(CONFIG_DRM_MSM_SDE) += sde/sde_crtc.o \
 				 sde/sde_encoder.o \
 				 sde/sde_encoder_dce.o \
@@ -217,7 +288,6 @@ msm_drm-$(CONFIG_DRM_SDE_RSC) += sde_rsc.o \
 
 msm_drm-$(CONFIG_DRM_MSM_DSI) += dsi/dsi_phy.o \
 				 dsi/dsi_pwr.o \
-				 dsi/dsi_phy.o \
 				 dsi/dsi_phy_hw_v3_0.o \
 				 dsi/dsi_phy_hw_v4_0.o \
 				 dsi/dsi_phy_hw_v5_0.o \
@@ -237,6 +307,10 @@ msm_drm-$(CONFIG_DRM_MSM_DSI) += dsi/dsi_phy.o \
 				 dsi/dsi_clk_manager.o \
 				 dsi/dsi_display_test.o
 
+ifeq (${CONFIG_PXLW_IRIS},y)
+$(warning The feature of pixelworks iris will be added to the kernel)
+include $(PWATOP)/Kbuild
+endif
 msm_drm-$(CONFIG_DSI_PARSER) += dsi/dsi_parser.o
 
 msm_drm-$(CONFIG_THERMAL_OF) += msm_cooling_device.o
@@ -248,7 +322,6 @@ msm_drm-$(CONFIG_DRM_MSM) += msm_atomic.o \
 			     msm_gem_prime.o \
 			     msm_gem_vma.o \
 			     msm_smmu.o \
-			     msm_prop.o
-
-CDEFINES += -DBUILD_TIMESTAMP=\"$(shell date -u +'%Y-%m-%dT%H:%M:%SZ')\"
+			     msm_prop.o \
+			     drm_618_shim.o
 

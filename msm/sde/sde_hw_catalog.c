@@ -5496,10 +5496,17 @@ static int sde_hw_ver_parse_dt(struct drm_device *dev, struct device_node *np,
 	else
 		cfg->hw_rev = sde_kms_get_hw_version(dev);
 
-	if (prop_exists[SDE_HW_FENCE_VERSION])
-		cfg->hw_fence_rev = PROP_VALUE_ACCESS(prop_value, SDE_HW_FENCE_VERSION, 0);
-	else
+	if (prop_exists[SDE_HW_FENCE_VERSION]) {
+		struct device_node *hwf_np =
+			of_find_compatible_node(NULL, NULL, "qcom,msm-hw-fence");
+		if (hwf_np && of_device_is_available(hwf_np))
+			cfg->hw_fence_rev = PROP_VALUE_ACCESS(prop_value, SDE_HW_FENCE_VERSION, 0);
+		else
+			cfg->hw_fence_rev = 0;
+		of_node_put(hwf_np);
+	} else {
 		cfg->hw_fence_rev = 0; /* disable hw-fences */
+	}
 
 end:
 	kfree(prop_value);

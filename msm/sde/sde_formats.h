@@ -22,6 +22,15 @@ const struct sde_format *sde_get_sde_format_ext(
 #define sde_get_sde_format(f) sde_get_sde_format_ext(f, 0)
 
 /**
+ * sde_format_is_supported() - silent check whether a (FourCC, modifier)
+ *	pair maps to a known sde_format; never logs on a miss, so it is safe
+ *	to call from drm_plane_funcs.format_mod_supported / IN_FORMATS setup.
+ * @format:          DRM FourCC Code
+ * @modifier:        format modifier from client
+ */
+bool sde_format_is_supported(const uint32_t format, const uint64_t modifier);
+
+/**
  * sde_get_msm_format - get an sde_format by its msm_format base
  *                     callback function registers with the msm_kms layer
  * @kms:             kms driver

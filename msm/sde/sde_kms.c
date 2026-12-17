@@ -64,8 +64,20 @@
 #include <linux/gunyah/gh_irq_lend.h>
 #endif
 
+#if defined(CONFIG_PXLW_IRIS) || defined(CONFIG_PXLW_SOFT_IRIS)
+#include "dsi_iris_api.h"
+#endif
+
 #define CREATE_TRACE_POINTS
 #include "sde_trace.h"
+#ifdef OPLUS_FEATURE_DISPLAY
+#include "../oplus/oplus_display_private_api.h"
+#include "../oplus/oplus_display_interface.h"
+#endif /* OPLUS_FEATURE_DISPLAY */
+
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+#include "../oplus/oplus_adfr.h"
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
 
 /* defines for secure channel call */
 #define MEM_PROTECT_SD_CTRL_SWITCH 0x18
@@ -73,7 +85,6 @@
 
 #define DEMURA_REGION_NAME_MAX      32
 
-EXPORT_TRACEPOINT_SYMBOL(tracing_mark_write);
 
 static const char * const iommu_ports[] = {
 		"mdp_0",
@@ -773,7 +784,26 @@ static int _sde_kms_release_shared_buffer(unsigned int mem_addr,
 	pfn_start = mem_addr >> PAGE_SHIFT;
 	pfn_end = (mem_addr + splash_buffer_size) >> PAGE_SHIFT;
 
-	ret = memblock_free(mem_addr, splash_buffer_size);
+	/*
+	 * On Linux 6.18, splash_region@b8000000 is reserved with `no-map` in DT so
+	 * memblock_mark_nomap() leaves its struct page array uninitialized; calling
+	 * free_reserved_page() on NOMAP PFNs triggers VM_BUG_ON_PAGE. Keep it reserved.
+	 */
+	{
+		struct device_node *rmem_np = of_find_node_by_path("/reserved-memory/splash_region");
+
+		if (!rmem_np)
+			rmem_np = of_find_node_by_path("/reserved-memory/splash_region@b8000000");
+		if (rmem_np) {
+			bool is_nomap = of_property_read_bool(rmem_np, "no-map");
+
+			of_node_put(rmem_np);
+			if (is_nomap)
+				return 0;
+		}
+	}
+
+	ret = 0;
 	if (ret) {
 		SDE_ERROR("continuous splash memory free failed:%d\n", ret);
 		return ret;
@@ -906,8 +936,19 @@ static int _sde_kms_splash_mem_put(struct sde_kms *sde_kms,
 			splash->splash_buf_base, splash->ref_cnt);
 
 	if (!splash->ref_cnt) {
-		mmu->funcs->one_to_one_unmap(mmu, splash->splash_buf_base,
-				splash->splash_buf_size);
+		struct device_node *rmem_np = of_find_node_by_path("/reserved-memory/splash_region");
+
+		if (!rmem_np)
+			rmem_np = of_find_node_by_path("/reserved-memory/splash_region@b8000000");
+		if (rmem_np && of_property_read_bool(rmem_np, "no-map")) {
+			of_node_put(rmem_np);
+			SDE_INFO("keeping IOMMU_RESV_DIRECT splash mapping 0x%lx..+0x%x\n",
+					splash->splash_buf_base, splash->splash_buf_size);
+		} else {
+			of_node_put(rmem_np);
+			mmu->funcs->one_to_one_unmap(mmu, splash->splash_buf_base,
+					splash->splash_buf_size);
+		}
 		rc = _sde_kms_release_shared_buffer(splash->splash_buf_base,
 				splash->splash_buf_size, splash->ramdump_base,
 				splash->ramdump_size);
@@ -1647,6 +1688,18 @@ static void sde_kms_complete_commit(struct msm_kms *kms,
 			SDE_ERROR("vm post commit failed, rc = %d\n",
 				  rc);
 	}
+#ifdef OPLUS_FEATURE_DISPLAY_ADFR
+	for_each_old_connector_in_state(old_state, connector,
+			old_conn_state, i) {
+		if (!connector->state || !connector->state->crtc ||
+				!connector->state->crtc->state ||
+				!connector->state->crtc->state->active)
+			continue;
+		oplus_adfr_frame_done_te_source_vsync_switch(connector);
+		oplus_adfr_frame_done_mux_vsync_switch(connector);
+	}
+#endif /* OPLUS_FEATURE_DISPLAY_ADFR */
+
 	_sde_kms_drm_check_dpms(old_state, false);
 
 	pm_runtime_put_sync(sde_kms->dev->dev);
@@ -1886,7 +1939,11 @@ static int _sde_kms_setup_displays(struct drm_device *dev,
 		.soft_reset   = dsi_display_soft_reset,
 		.pre_kickoff  = dsi_conn_pre_kickoff,
 		.clk_ctrl = dsi_display_clk_ctrl,
+#ifdef OPLUS_FEATURE_DISPLAY
+		.set_power = oplus_display_set_power,
+#else /* OPLUS_FEATURE_DISPLAY */
 		.set_power = dsi_display_set_power,
+#endif /* OPLUS_FEATURE_DISPLAY */
 		.get_mode_info = dsi_conn_get_mode_info,
 		.get_dst_format = dsi_display_get_dst_format,
 		.post_kickoff = dsi_conn_post_kickoff,
@@ -1903,7 +1960,13 @@ static int _sde_kms_setup_displays(struct drm_device *dev,
 		.set_dyn_bit_clk = dsi_conn_set_dyn_bit_clk,
 		.get_qsync_min_fps = dsi_conn_get_qsync_min_fps,
 		.get_avr_step_req = dsi_display_get_avr_step_req_fps,
+#ifdef OPLUS_FEATURE_DISPLAY
+		/* OPLUS_FEATURE_ADFR, qsync enhance */
+		// enable qsync on/off cmds
+		.prepare_commit = dsi_display_pre_commit,
+#else /* OPLUS_FEATURE_DISPLAY */
 		.prepare_commit = dsi_conn_prepare_commit,
+#endif /* OPLUS_FEATURE_DISPLAY */
 		.set_submode_info = dsi_conn_set_submode_blob_info,
 		.get_num_lm_from_mode = dsi_conn_get_lm_from_mode,
 		.update_transfer_time = dsi_display_update_transfer_time,
@@ -4407,6 +4470,9 @@ static const struct msm_kms_funcs kms_funcs = {
 	.get_input_fence_timeout = sde_kms_get_input_fence_timeout,
 	.get_mixer_count = sde_kms_get_mixer_count,
 	.get_dsc_count = sde_kms_get_dsc_count,
+#if defined(CONFIG_PXLW_IRIS) || defined(CONFIG_PXLW_SOFT_IRIS)
+	.iris_operate = iris_sde_kms_iris_operate,
+#endif
 };
 
 static int _sde_kms_mmu_destroy(struct sde_kms *sde_kms)
@@ -4664,8 +4730,7 @@ static void sde_kms_handle_power_event(u32 event_type, void *usr)
 			return;
 
 		_sde_kms_active_override(sde_kms, true);
-		if (!is_sde_rsc_available(SDE_RSC_INDEX))
-			sde_vbif_axi_halt_request(sde_kms);
+		/* Skip sticky VBIF_AXI_HALT_CTRL0 since MDSS_CORE_GDSC stays powered for Linux 6.18 arm-smmu TBU TLBSYNC */
 	}
 }
 
@@ -5263,7 +5328,7 @@ static int sde_kms_hw_init(struct msm_kms *kms)
 	/*
 	 * Support format modifiers for compression etc.
 	 */
-	dev->mode_config.allow_fb_modifiers = true;
+	dev->mode_config.fb_modifiers_not_supported = false;
 
 	sde_kms->affinity_notify.notify = sde_kms_irq_affinity_notify;
 	sde_kms->affinity_notify.release = sde_kms_irq_affinity_release;

@@ -1173,9 +1173,10 @@ int sde_format_check_modified_format(
 	return 0;
 }
 
-const struct sde_format *sde_get_sde_format_ext(
+static const struct sde_format *_sde_get_sde_format_ext(
 		const uint32_t format,
-		const uint64_t modifier)
+		const uint64_t modifier,
+		const bool quiet)
 {
 	uint32_t i = 0;
 	const struct sde_format *fmt = NULL;
@@ -1250,7 +1251,8 @@ const struct sde_format *sde_get_sde_format_ext(
 				(char *)&format);
 		break;
 	default:
-		SDE_ERROR("unsupported format modifier %llX\n", modifier);
+		if (!quiet)
+			SDE_ERROR("unsupported format modifier %llX\n", modifier);
 		return NULL;
 	}
 
@@ -1261,16 +1263,30 @@ const struct sde_format *sde_get_sde_format_ext(
 		}
 	}
 
-	if (fmt == NULL)
-		SDE_ERROR("unsupported fmt: %4.4s modifier 0x%llX\n",
-				(char *)&format, modifier);
-	else
+	if (fmt == NULL) {
+		if (!quiet)
+			SDE_ERROR("unsupported fmt: %4.4s modifier 0x%llX\n",
+					(char *)&format, modifier);
+	} else {
 		SDE_DEBUG("fmt %4.4s mod 0x%llX ubwc %d yuv %d\n",
 				(char *)&format, modifier,
 				SDE_FORMAT_IS_UBWC(fmt),
 				SDE_FORMAT_IS_YUV(fmt));
+	}
 
 	return fmt;
+}
+
+const struct sde_format *sde_get_sde_format_ext(
+		const uint32_t format,
+		const uint64_t modifier)
+{
+	return _sde_get_sde_format_ext(format, modifier, false);
+}
+
+bool sde_format_is_supported(const uint32_t format, const uint64_t modifier)
+{
+	return _sde_get_sde_format_ext(format, modifier, true) != NULL;
 }
 
 const struct msm_format *sde_get_msm_format(
@@ -1307,8 +1323,16 @@ uint32_t sde_populate_formats(
 			pixel_formats[i] = format_list->fourcc_format;
 			pixel_modifiers[i++] = format_list->modifier;
 		} else {
-			/* assume base formats grouped together */
-			if (fourcc_format != format_list->fourcc_format) {
+			bool dup = false;
+			uint32_t k;
+
+			for (k = 0; k < i; k++) {
+				if (pixel_formats[k] == format_list->fourcc_format) {
+					dup = true;
+					break;
+				}
+			}
+			if (!dup) {
 				fourcc_format = format_list->fourcc_format;
 				pixel_formats[i++] = fourcc_format;
 			}
