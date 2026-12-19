@@ -17,8 +17,7 @@ LINUXINCLUDE := -I$(DISP_ROOT) -I$(DISP_ROOT)/include -I$(DISP_ROOT)/include/lin
                 -I$(PD_ROOT)/include/kalama_compat \
                 -I$(PD_ROOT)/include/shared_compat/gunyah_override_inc -I$(PD_ROOT)/include/shared_compat/gunyah_override_inc/uapi $(LINUXINCLUDE)
 
-ccflags-y += -include $(PD_ROOT)/include/shared_compat/k618_compat.h \
-             -include $(DISP_ROOT)/drm_618_local.h \
+ccflags-y += -include $(DISP_ROOT)/drm_618_local.h \
              -include $(DISP_ROOT)/config/gki_kalamadispconf.h \
              -I$(PD_ROOT)/include/shared_compat/include \
              -I$(PD_ROOT)/include/shared_compat/include/uapi \
