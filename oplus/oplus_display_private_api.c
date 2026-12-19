@@ -1867,7 +1867,7 @@ static ssize_t oplus_display_set_dsi_command(struct kobject *obj,
 		}
 	}
 
-	strlcpy(data, buf, SZ_512);
+	strscpy(data, buf, SZ_512);
 	if(strlen(data) != 0) {
 		data[strlen(data)-1]='\0';
 	}

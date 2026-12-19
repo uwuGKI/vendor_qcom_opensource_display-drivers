@@ -2237,7 +2237,7 @@ static int dsi_display_debugfs_init(struct dsi_display *display)
 	char secondary_panel_str[] = "_secondary";
 	int i;
 
-	strlcpy(panel_name, display->name, SEC_PANEL_NAME_MAX_LEN);
+	strscpy(panel_name, display->name, SEC_PANEL_NAME_MAX_LEN);
 	if (strcmp(display->display_type, "secondary") == 0)
 		strlcat(panel_name, secondary_panel_str, SEC_PANEL_NAME_MAX_LEN);
 
@@ -2907,7 +2907,7 @@ static int dsi_display_parse_boot_display_selection(void)
 	int i, j;
 
 	for (i = 0; i < MAX_DSI_ACTIVE_DISPLAY; i++) {
-		strlcpy(disp_buf, boot_displays[i].boot_param,
+		strscpy(disp_buf, boot_displays[i].boot_param,
 			MAX_CMDLINE_PARAM_LEN);
 
 		pos = strnstr(disp_buf, ":", strlen(disp_buf));
@@ -6424,7 +6424,7 @@ static struct device_node *_iris_dsi_display_get_panel_node(struct platform_devi
 		DSI_INFO("actual display name: %s, boot display enable: %s\n",
 				disp_name, boot_disp_en ? "true" : "false");
 		if (boot_disp_en) {
-			strlcpy(boot_displays[index].name, disp_name,
+			strscpy(boot_displays[index].name, disp_name,
 					MAX_CMDLINE_PARAM_LEN);
 			boot_displays[index].boot_disp_en = true;
 			disp_name = NULL;

@@ -186,61 +186,61 @@ void iris_display_mode_name_update(void)
 	if (pcfg == NULL)
 		return;
 
-	strlcpy(pcfg->display_mode_name, "Not Set", sizeof(pcfg->display_mode_name));
+	strscpy(pcfg->display_mode_name, "Not Set", sizeof(pcfg->display_mode_name));
 
 	if (pcfg->abyp_ctrl.abypass_mode == ANALOG_BYPASS_MODE) {
 		if (pcfg->lp_ctrl.abyp_lp == 2)
-			strlcpy(pcfg->display_mode_name, "SLEEP-ABYPASS", sizeof(pcfg->display_mode_name));
+			strscpy(pcfg->display_mode_name, "SLEEP-ABYPASS", sizeof(pcfg->display_mode_name));
 		else
-			strlcpy(pcfg->display_mode_name, "STANDBY-ABYPASS", sizeof(pcfg->display_mode_name));
+			strscpy(pcfg->display_mode_name, "STANDBY-ABYPASS", sizeof(pcfg->display_mode_name));
 	} else {
 		if (pcfg->dual_enabled) {
 			if (pcfg->pwil_mode == FRC_MODE) {
 				if (pcfg->frcgame_pq_guided_level > 1)
-					strlcpy(pcfg->display_mode_name, "DUAL-MEMC-SR",
+					strscpy(pcfg->display_mode_name, "DUAL-MEMC-SR",
 						sizeof(pcfg->display_mode_name));
 				else
-					strlcpy(pcfg->display_mode_name, "DUAL-MEMC",
+					strscpy(pcfg->display_mode_name, "DUAL-MEMC",
 						sizeof(pcfg->display_mode_name));
 			} else
-				strlcpy(pcfg->display_mode_name, "DUAL-PT", sizeof(pcfg->display_mode_name));
+				strscpy(pcfg->display_mode_name, "DUAL-PT", sizeof(pcfg->display_mode_name));
 		} else {
 			if (pcfg->pwil_mode == FRC_MODE) {
 				if (pcfg->iris_chip_type == CHIP_IRIS7) {
 					if (pcfg->frcgame_pq_guided_level > 1)
-						strlcpy(pcfg->display_mode_name, "SINGLE-MEMC-SR",
+						strscpy(pcfg->display_mode_name, "SINGLE-MEMC-SR",
 								sizeof(pcfg->display_mode_name));
 					else
-						strlcpy(pcfg->display_mode_name, "SINGLE-MEMC",
+						strscpy(pcfg->display_mode_name, "SINGLE-MEMC",
 								sizeof(pcfg->display_mode_name));
 				} else if (pcfg->iris_chip_type == CHIP_IRIS7P) {
 					const char *status = iris_ptsr_status();
 
 					if (status == NULL)
-						strlcpy(pcfg->display_mode_name, "SINGLE-MEMC",
+						strscpy(pcfg->display_mode_name, "SINGLE-MEMC",
 								sizeof(pcfg->display_mode_name));
 					else
-						strlcpy(pcfg->display_mode_name, status,
+						strscpy(pcfg->display_mode_name, status,
 								sizeof(pcfg->display_mode_name));
 				}
 			} else if (pcfg->pwil_mode == RFB_MODE) {
-				strlcpy(pcfg->display_mode_name, "SINGLE-RFB", sizeof(pcfg->display_mode_name));
+				strscpy(pcfg->display_mode_name, "SINGLE-RFB", sizeof(pcfg->display_mode_name));
 			} else {
 				if (pcfg->iris_chip_type == CHIP_IRIS7) {
 					if (pcfg->pt_sr_enable)
-						strlcpy(pcfg->display_mode_name, "SINGLE-PT-SR",
+						strscpy(pcfg->display_mode_name, "SINGLE-PT-SR",
 								sizeof(pcfg->display_mode_name));
 					else
-						strlcpy(pcfg->display_mode_name, "SINGLE-PT",
+						strscpy(pcfg->display_mode_name, "SINGLE-PT",
 								sizeof(pcfg->display_mode_name));
 				} else if (pcfg->iris_chip_type == CHIP_IRIS7P) {
 					const char *status = iris_ptsr_status();
 
 					if (status == NULL)
-						strlcpy(pcfg->display_mode_name, "SINGLE-PT",
+						strscpy(pcfg->display_mode_name, "SINGLE-PT",
 								sizeof(pcfg->display_mode_name));
 					else
-						strlcpy(pcfg->display_mode_name, status,
+						strscpy(pcfg->display_mode_name, status,
 								sizeof(pcfg->display_mode_name));
 				}
 			}
